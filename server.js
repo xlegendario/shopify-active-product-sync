@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import cron from "node-cron";
 import { createClient } from "@supabase/supabase-js";
 
-import { runConsignmentForAll, backfillPhotosForAll } from "./consignmentRun.js";
+import { runConsignmentForAll, runChosenNow, backfillPhotosForAll } from "./consignmentRun.js";
 import { normalizeSize } from "./sizes.js";
 import { autopriceMerchant } from "./autopriceRun.js";
 import { startBands } from "./autoprice.js";
@@ -3146,10 +3146,36 @@ async function recordConsignmentOutcome(results) {
   }
 }
 
+/*
+ * One store, one writer at a time.
+ *
+ * The half-hourly run and a quick run (quickAdds below) may both want the
+ * same store; two at once would each see the page missing and each make
+ * one. So every run takes the store's turn first, and a quick run that
+ * arrives while the full run is busy in that store waits for that store
+ * only - not for the whole pass.
+ */
+const storeTurns = new Map();
+
+function lockStore(merchant, work) {
+  const key = merchant.recordId;
+  const before = storeTurns.get(key) || Promise.resolve();
+  const run = before.then(work);
+  const settled = run.catch(() => {});
+
+  storeTurns.set(key, settled);
+  settled.then(() => {
+    if (storeTurns.get(key) === settled) storeTurns.delete(key);
+  });
+
+  return run;
+}
+
 async function pushConsignment({ apply }) {
   const result = await runConsignmentForAll({
     ...(await consignmentInputs()),
     apply,
+    lockStore,
     onProgress: (step) => console.log("CONSIGNMENT PUSH", step)
   });
 
@@ -4526,7 +4552,102 @@ app.get("/jobs", (_req, res) => {
   });
 });
 
+/*
+ * Products a store just added, into its shop within the minute.
+ *
+ * The portal only writes the choice (store_catalogue_choices, pending).
+ * Waiting for the half-hourly run made "Add" feel broken, so once a minute
+ * this looks for choices made in the last quarter of an hour and runs just
+ * those products in just that store (runChosenNow). Each choice is tried
+ * once here; what cannot be made yet (no pair that ships in time) stays
+ * pending for the full run, as before.
+ *
+ * Cheap when there is nothing: one small Supabase read a minute.
+ */
+const QUICK_ADD_ENABLED = String(process.env.CONSIGNMENT_QUICK_ADD || "true").toLowerCase() !== "false";
+const QUICK_ADD_WINDOW_MS = 15 * 60 * 1000;
+const quickTried = new Map();
+let quickBusy = false;
+
+async function quickAdds() {
+  if (quickBusy) return;
+  quickBusy = true;
+
+  try {
+    const since = new Date(Date.now() - QUICK_ADD_WINDOW_MS).toISOString();
+    const response = await fetch(
+      `${SUPABASE_URL.replace(/[/]+$/, "")}/rest/v1/store_catalogue_choices` +
+        `?select=merchant_record_id,sku,decided_at&choice=eq.add&status=eq.pending` +
+        `&decided_at=gte.${encodeURIComponent(since)}&limit=1000`,
+      { headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` } }
+    );
+
+    if (!response.ok) throw new Error(`Supabase ${response.status}`);
+
+    const rows = await response.json();
+    const keyOf = (row) => `${row.merchant_record_id}|${row.sku}|${row.decided_at}`;
+    const current = new Set(rows.map(keyOf));
+
+    for (const key of quickTried.keys()) if (!current.has(key)) quickTried.delete(key);
+
+    const fresh = rows.filter((row) => !quickTried.has(keyOf(row)));
+    if (!fresh.length) return;
+
+    const byStore = new Map();
+    for (const row of fresh) {
+      quickTried.set(keyOf(row), Date.now());
+      if (!byStore.has(row.merchant_record_id)) byStore.set(row.merchant_record_id, []);
+      byStore.get(row.merchant_record_id).push(row.sku);
+    }
+
+    const inputs = await consignmentInputs();
+
+    for (const [recordId, skus] of byStore) {
+      const merchant = inputs.merchants.find((m) => m.recordId === recordId);
+      if (!merchant) continue;
+
+      const started = Date.now();
+
+      try {
+        const result = await lockStore(merchant, () => runChosenNow({
+          merchant,
+          skus,
+          photoSourceMerchants: inputs.photoSourceMerchants,
+          graphql: inputs.graphqlFor(merchant),
+          supabaseUrl: inputs.supabaseUrl,
+          supabaseKey: inputs.supabaseKey,
+          apply: CONSIGNMENT_APPLY
+        }));
+
+        console.log("QUICK ADD", {
+          merchant: merchant.name,
+          products: skus.length,
+          seconds: Math.round((Date.now() - started) / 1000),
+          skipped: result.skipped,
+          created: result.createProducts,
+          sizesAdded: result.addSizes,
+          quantities: result.setQuantities,
+          choicesMarked: result.choicesMarked,
+          problems: result.problems?.length ? result.problems : undefined,
+          dry: !CONSIGNMENT_APPLY || undefined
+        });
+      } catch (error) {
+        console.error("QUICK ADD FAILED", { merchant: merchant.name, error: error.message });
+      }
+    }
+  } catch (error) {
+    console.error("QUICK ADD CHECK FAILED", error.message);
+  } finally {
+    quickBusy = false;
+  }
+}
+
 if (CRON_ENABLED) {
+  if (QUICK_ADD_ENABLED) {
+    setInterval(quickAdds, 60 * 1000);
+    console.log("SCHEDULED quick adds: every minute - products a store just added, into its shop");
+  }
+
   for (const [name, job] of Object.entries(JOBS)) {
     cron.schedule(job.schedule, () => runJob(name, "schedule"), {
       timezone: process.env.TZ || "Europe/Amsterdam"

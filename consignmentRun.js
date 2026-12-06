@@ -27,7 +27,7 @@ import { createStockxClient } from "./stockxSizes.js";
 import { photoSources, photosForSkus, photosFor } from "./storePhotos.js";
 import { createShopifyWriter, applyPlan, productImageUrl } from "./shopifyWriter.js";
 import { wantsNormalizedPhotos, normalizedPhotoUrls, isNormalizedPhoto } from "./photoNormalize.js";
-import { readStoreState, readOurLocationStock, readFlagSetting } from "./storeState.js";
+import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSetting } from "./storeState.js";
 import { expressOptionOn } from "./delivery.js";
 import { showsDeals, dealChanges, writeDealChanges } from "./bfDeals.js";
 import { nearestEnding, priceEnding } from "./storePricing.js";
@@ -48,14 +48,40 @@ import { nearestEnding, priceEnding } from "./storePricing.js";
  * An empty lead_time_days is the old promise, so nothing that was already
  * being pushed changes.
  */
-export async function fetchConsignmentStock({ supabaseUrl, supabaseKey, slow = false }) {
+export async function fetchConsignmentStock({ supabaseUrl, supabaseKey, slow = false, skus = null }) {
+  /*
+    A few style codes only (the quick run after a store adds products): one
+    small read per batch instead of the whole shelf of ~60.000 rows. Matched
+    without regard to case, and checked exactly afterwards.
+  */
+  if (skus) {
+    const wanted = new Set([...skus].map(normalizeSku).filter(Boolean));
+    const list = [...wanted];
+    const found = [];
+
+    for (let i = 0; i < list.length; i += 40) {
+      const skuOr = list.slice(i, i + 40).map((sku) => `sku.ilike."${sku.replace(/"/g, "")}"`).join(",");
+      const page = await fetchConsignmentRows({ supabaseUrl, supabaseKey, slow, skuOr });
+      found.push(...page.filter((row) => wanted.has(normalizeSku(row.sku))));
+    }
+
+    return found;
+  }
+
+  return fetchConsignmentRows({ supabaseUrl, supabaseKey, slow });
+}
+
+async function fetchConsignmentRows({ supabaseUrl, supabaseKey, slow = false, skuOr = "" }) {
   const rows = [];
 
   /*
     slow: only what takes longer than two days - the supplier stock that a
     store with a Partner location gets there, apart from the rest.
   */
-  const leadTime = slow ? `&lead_time_days=gt.2` : `&or=(lead_time_days.is.null,lead_time_days.lte.2)`;
+  const fast = `or(lead_time_days.is.null,lead_time_days.lte.2)`;
+  const leadTime = skuOr
+    ? `&and=(${slow ? "lead_time_days.gt.2" : fast},or(${encodeURIComponent(skuOr)}))`
+    : slow ? `&lead_time_days=gt.2` : `&${fast.replace("(", "=(")}`;
 
   for (let from = 0; ; from += 1000) {
     const response = await fetch(
@@ -691,12 +717,24 @@ export function blockingChoicesOnly(choices) {
   );
 }
 
+/*
+ * Added in the catalogue, still waiting, with no page in the store and no
+ * pair that ships in 48h: the ones only the slow pass can make.
+ */
+export function slowOnlyAdds(choices, listings, current) {
+  const fast = new Set((listings || []).map((listing) => normalizeSku(listing.sku)));
+
+  return [...(choices || new Map())].filter(([sku, chosen]) =>
+    chosen?.choice === "add" && chosen.status === "pending" && !fast.has(sku) && !current.has(sku)
+  );
+}
+
 function summarisePartner(partner) {
   if (partner.error || partner.skipped) return { error: partner.error, skipped: partner.skipped };
 
-  const { onOurLocation, wanted, rejected, setQuantities, setPrices, clearQuantities, activate, pricesLeftAlone, done, problems } = partner;
+  const { onOurLocation, wanted, rejected, createProducts, setQuantities, setPrices, clearQuantities, activate, pricesLeftAlone, choicesMarked, done, problems } = partner;
 
-  return { onOurLocation, wanted, rejected, setQuantities, setPrices, clearQuantities, activate, pricesLeftAlone, done, problems };
+  return { onOurLocation, wanted, rejected, createProducts, setQuantities, setPrices, clearQuantities, activate, pricesLeftAlone, choicesMarked, done, problems };
 }
 
 export async function runConsignmentForMerchant({
@@ -722,9 +760,24 @@ export async function runConsignmentForMerchant({
     fast pair of: fast wins, and one size carries one price.
   */
   slowStock = [],
-  partnerPass = false
+  partnerPass = false,
+  /*
+    A set of style codes: only those, nothing else in the store is read or
+    touched. The quick run right after a store adds products (runChosenNow).
+    Everything below that compares "what we want" with "what is there" then
+    compares the same few codes on both sides, so nothing outside them can
+    look like something to clear.
+  */
+  only = null
 }) {
   const fields = merchant.fields || {};
+
+  if (only) {
+    const inScope = (row) => only.has(normalizeSku(row.sku));
+    stock = stock.filter(inScope);
+    slowStock = slowStock.filter(inScope);
+    choices = new Map([...choices].filter(([sku]) => only.has(sku)));
+  }
 
   /*
     Turum's stock ships on Turum's own label, straight to the shopper, and
@@ -792,7 +845,11 @@ export async function runConsignmentForMerchant({
     ours, which is the closest thing to "does it keep its own stock" that
     does not depend on somebody ticking a box.
   */
-  const state = await readStoreState(graphql, {
+  const state = only ? await readStoreStateForSkus(graphql, {
+    locationId,
+    skus: [...only],
+    alsoOurs: otherOurs && otherOurs !== locationId ? [otherOurs] : []
+  }) : await readStoreState(graphql, {
     locationId,
     // The flag is the main pass's business: it reads our main location.
     flag: partnerPass ? null : flag,
@@ -840,6 +897,7 @@ export async function runConsignmentForMerchant({
   */
   const customElsewhere = priceSync && !partnerPass
     ? customPricesOffOurStock(await customPriceRowsFor(merchant.recordId, { supabaseUrl, supabaseKey }), listings, ending)
+        .filter((change) => !only || only.has(normalizeSku(change.sku)))
     : [];
 
   plan.setPrices = [...setPrices, ...customElsewhere];
@@ -889,13 +947,19 @@ export async function runConsignmentForMerchant({
         ladders,
         photos,
         customPrices,
-        // Only stocks pages that exist; making pages stays with the main pass.
-        choices: blockingChoicesOnly(choices),
+        /*
+          What keeps our stock off a page, and the products the store added
+          that this pass alone can make: no page yet and no pair that ships
+          in 48h, only the slower stock (they waited for good before,
+          06-12-2026). Every other page is the main pass's to make.
+        */
+        choices: new Map([...blockingChoicesOnly(choices), ...slowOnlyAdds(choices, listings, current)]),
         ownPriced,
         supabaseUrl,
         supabaseKey,
         apply: wrote,
-        partnerPass: true
+        partnerPass: true,
+        only
       })
     : null;
 
@@ -943,7 +1007,7 @@ export async function runConsignmentForMerchant({
     The store's choices, marked done or failed so its catalogue stops
     saying "next pass". Never allowed to hold up the push either.
   */
-  const choicesMarked = partnerPass ? 0 : await markChoices(
+  const choicesMarked = await markChoices(
     merchant.recordId,
     choiceOutcomes({ choices, plan, current, outcomes: report.outcomes }),
     { supabaseUrl, supabaseKey }
@@ -989,6 +1053,7 @@ export async function runConsignmentForMerchant({
       ...counts,
       pagesMirrored,
       pricePairs: ownPairs,
+      choicesMarked,
       done: report.done.length,
       problems: report.problems.slice(0, 10)
     };
@@ -1003,7 +1068,11 @@ export async function runConsignmentForMerchant({
     partner = { error: err.message };
   }
 
-  const prices = priceSync
+  /*
+    Not on a quick run: that call clears every price it is not handed, and a
+    quick run only holds a few codes. The next full run remembers them.
+  */
+  const prices = priceSync && !only
     ? await rememberShopPrices({
         merchantRecordId: merchant.recordId,
         pairs: [...ownPairs, ...(partner?.pricePairs || [])],
@@ -1048,7 +1117,7 @@ export async function runConsignmentForMerchant({
     listings.some((listing) => listing.onSale) ||
     state.rows.some((row) => row.refPrice || (row.productTags || []).includes("bf-deal"));
 
-  if (showsDeals(merchant.name) && dealsInPlay) {
+  if (!only && showsDeals(merchant.name) && dealsInPlay) {
     try {
       after = after || await readOurLocationStock(graphql, locationId, flag);
       const changes = dealChanges({ rows: after, listings, priceBefore: pricesBefore(state.rows) });
@@ -1111,7 +1180,9 @@ export async function runConsignmentForAll({
   supabaseUrl,
   supabaseKey,
   apply = false,
-  onProgress = () => {}
+  onProgress = () => {},
+  // One store is never written to by two runs at once (see runChosenNow).
+  lockStore = (_merchant, work) => work()
 }) {
   const wanted = merchants.filter((m) => Boolean(m.fields?.["Consignment Sync?"]));
 
@@ -1152,7 +1223,7 @@ export async function runConsignmentForAll({
 
     try {
       results.push(
-        await runConsignmentForMerchant({
+        await lockStore(merchant, async () => runConsignmentForMerchant({
           merchant,
           graphql: graphqlFor(merchant),
           stock,
@@ -1165,7 +1236,7 @@ export async function runConsignmentForAll({
           supabaseKey,
           apply,
           slowStock
-        })
+        }))
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1191,6 +1262,57 @@ export async function runConsignmentForAll({
     apply,
     results
   };
+}
+
+/*
+ * Right after a store adds products in its catalogue: those products, in
+ * that store, now - instead of on the next half-hourly run.
+ *
+ * Exactly what the full run does for that store, only for these codes
+ * (runConsignmentForMerchant's `only`): our stock of them, the store's pages
+ * for them, their size ladders and photos. Seconds instead of a full pass.
+ *
+ * What the full run would leave pending stays pending here too: a product
+ * we hold no pair of that ships in time gets its page the day we do.
+ */
+export async function runChosenNow({
+  merchant,
+  skus,
+  photoSourceMerchants,
+  graphql,
+  supabaseUrl,
+  supabaseKey,
+  apply = false
+}) {
+  const only = new Set([...(skus || [])].map(normalizeSku).filter(Boolean));
+  const fields = merchant.fields || {};
+
+  if (!only.size) return { merchantName: merchant.name, skipped: "Nothing to do" };
+  if (!fields["Consignment Sync?"]) return { merchantName: merchant.name, skipped: "Consignment Sync is off" };
+
+  const partner = String(fields["Shopify Partner Location ID"] ?? "").trim();
+  const stock = await fetchConsignmentStock({ supabaseUrl, supabaseKey, skus: only });
+  const slowStock = partner ? await fetchConsignmentStock({ supabaseUrl, supabaseKey, slow: true, skus: only }) : [];
+
+  const codes = [...only].sort();
+  const { ladders } = await ladderFor(codes, { stockx: createStockxClient() });
+  const { photos } = await photosForSkus(codes, { sources: photoSources(photoSourceMerchants) });
+
+  return runConsignmentForMerchant({
+    merchant,
+    graphql,
+    stock,
+    ladders,
+    photos,
+    customPrices: await customPricesFor(merchant.recordId, { supabaseUrl, supabaseKey }),
+    choices: await catalogueChoicesFor(merchant.recordId, { supabaseUrl, supabaseKey }),
+    ownPriced: await ownPricedFor(merchant.recordId, { supabaseUrl, supabaseKey }),
+    supabaseUrl,
+    supabaseKey,
+    apply,
+    slowStock,
+    only
+  });
 }
 
 /* ------------------------------------------------------------------ *

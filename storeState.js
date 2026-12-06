@@ -383,3 +383,112 @@ export async function readStoreState(graphql, { locationId, includeCatalogue = n
     })()
   };
 }
+
+/*
+ * The same answer as readStoreState, for a handful of style codes only.
+ *
+ * For the quick run right after a store adds products in its catalogue: it
+ * should not have to read the whole shop (UNION: thousands of pages) to put
+ * up five. Every page the store has for these codes is read, whatever its
+ * status, with the quantity on our location(s) per variant.
+ *
+ * Always reads the store's own pages for these codes, also in a store that
+ * keeps no stock of its own - the full read skips that there, but for a few
+ * codes it costs nothing and it is what stops a second page for a pair the
+ * store already sells.
+ */
+const SKU_PAGES = `
+  query SkuPages($q: String!, $ours: ID!, $other: ID!) {
+    products(first: 50, query: $q) {
+      nodes {
+        id
+        status
+        variants(first: 250) {
+          nodes {
+            id
+            sku
+            price
+            inventoryQuantity
+            selectedOptions { name value }
+            inventoryItem {
+              id
+              ours: inventoryLevel(locationId: $ours) { quantities(names: ["available"]) { name quantity } }
+              other: inventoryLevel(locationId: $other) { quantities(names: ["available"]) { name quantity } }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const SKUS_PER_QUERY = 20;
+
+const normalSku = (value) => String(value ?? "").toUpperCase().replace(/\s+/g, "");
+
+export async function readStoreStateForSkus(graphql, { locationId, skus, alsoOurs = [] }) {
+  const ours = toLocationGid(locationId);
+  if (!ours) throw new Error("No Shopify Location ID for this merchant");
+
+  const otherOurs = toLocationGid(alsoOurs.filter(Boolean)[0] || "");
+  const wanted = new Set((skus || []).map(normalSku).filter(Boolean));
+  const list = [...wanted];
+
+  const catalogue = [];
+  const atOurs = [];
+  const seen = new Set();
+
+  for (let i = 0; i < list.length; i += SKUS_PER_QUERY) {
+    const q = list.slice(i, i + SKUS_PER_QUERY).map((sku) => `sku:"${sku.replace(/"/g, "")}"`).join(" OR ");
+    const data = await graphql(SKU_PAGES, { q, ours, other: otherOurs || ours });
+
+    for (const product of data?.products?.nodes || []) {
+      for (const variant of product.variants?.nodes || []) {
+        const sku = normalSku(variant.sku);
+        if (!wanted.has(sku) || seen.has(variant.id)) continue;
+        if (isStandardVariant(variant)) continue;
+        seen.add(variant.id);
+
+        const level = variant.inventoryItem?.ours;
+        const here = level ? quantityOf(level) : 0;
+        const elsewhereOurs = otherOurs && variant.inventoryItem?.other ? quantityOf(variant.inventoryItem.other) : 0;
+        const total = Number(variant.inventoryQuantity) || 0;
+
+        const row = {
+          sku: variant.sku,
+          size: sizeOf(variant),
+          productId: product.id,
+          variantId: variant.id,
+          inventoryItemId: variant.inventoryItem?.id || null,
+          price: Number(variant.price) || 0,
+          productStatus: product.status || "ACTIVE",
+          productTags: [],
+          refPrice: null,
+          flagValue: null
+        };
+
+        // As in the full read: the store's page (quantity 0) for active and
+        // draft pages, and our location's row, which wins on quantity.
+        if (product.status !== "ARCHIVED") {
+          catalogue.push({ ...row, quantity: 0, otherStock: Math.max(0, total - here - elsewhereOurs) });
+        }
+
+        if (level) {
+          atOurs.push({ ...row, quantity: here, otherStock: Math.max(0, total - here - elsewhereOurs) });
+        }
+      }
+    }
+  }
+
+  const theirStock = new Map(catalogue.map((row) => [row.variantId, row.otherStock]));
+  for (const row of atOurs) theirStock.set(row.variantId, row.otherStock);
+
+  return {
+    rows: [...catalogue, ...atOurs],
+    readCatalogue: true,
+    ourVariantIds: new Set(atOurs.map((row) => row.variantId)),
+    catalogueRows: catalogue.length,
+    ourRows: atOurs.length,
+    theirStock: new Map([...theirStock].filter(([, amount]) => amount > 0))
+  };
+}
