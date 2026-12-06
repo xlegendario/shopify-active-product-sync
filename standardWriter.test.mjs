@@ -62,3 +62,19 @@ test("an unchanged price is left alone", () => {
 
   assert.deepEqual([plan.create.length, plan.update.length, plan.remove.length], [0, 0, 0]);
 });
+
+test("Standard is never dearer than an Express that can be bought; a sold-out Express does not count", () => {
+  const sold = (variant, available) => ({ ...variant, availableForSale: available });
+  const plan = planStandard({
+    product: page([
+      sold(v("e42", "42", "Express", 150), true),
+      sold(v("e43", "43", "Express", 212.95), false),
+      sold(v("e44", "44", "Express", 300), true),
+      v("s42", "42", "Standard", 180)
+    ]),
+    wanted: [{ size: "42", price: 180 }, { size: "43", price: 190 }, { size: "44", price: 250 }]
+  });
+
+  assert.deepEqual(plan.update.map((u) => [u.id, u.price]), [["s42", "150.00"]]);
+  assert.deepEqual(plan.create.map((c) => [c.size, c.price]), [["43", "190.00"], ["44", "250.00"]]);
+});

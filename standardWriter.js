@@ -34,6 +34,7 @@ const PAGE = `
             sku
             price
             inventoryPolicy
+            availableForSale
             selectedOptions { name value }
           }
         }
@@ -141,6 +142,19 @@ export function planStandard({ product, wanted }) {
     does not exist next to the one that does.
   */
   const ladder = new Set(variants.filter((v) => !isStandardVariant(v)).map(sizeOf));
+
+  /*
+    Standard is never dearer than Express on a size Express can be bought
+    in: nobody would pick the slower, dearer one, and it reads as broken
+    (Dario, 06-12-2026: same price as Express then). A sold-out Express
+    keeps its stand-in price and does not count. When the Express pair
+    sells, the next pass gives Standard its own price back.
+  */
+  const expressPrice = new Map(
+    variants
+      .filter((v) => !isStandardVariant(v) && v.availableForSale === true && Number(v.price) > 0)
+      .map((v) => [sizeOf(v), Number(v.price)])
+  );
   const want = new Map(
     (wanted || [])
       .filter((w) => Number(w.price) > 0)
@@ -153,7 +167,8 @@ export function planStandard({ product, wanted }) {
   const remove = [];
 
   for (const [size, w] of want) {
-    const price = Number(w.price).toFixed(2);
+    const cap = expressPrice.get(size);
+    const price = (cap !== undefined && cap < Number(w.price) ? cap : Number(w.price)).toFixed(2);
     const have = standard.get(size);
 
     if (!have) create.push({ size, price });
@@ -190,7 +205,7 @@ const PAGE_FIELDS = `
   title
   options { id name position optionValues { id name } }
   variants(first: 250) {
-    nodes { id sku price inventoryPolicy selectedOptions { name value } }
+    nodes { id sku price inventoryPolicy availableForSale selectedOptions { name value } }
   }
 `;
 
