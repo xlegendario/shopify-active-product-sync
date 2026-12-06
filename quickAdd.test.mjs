@@ -50,3 +50,29 @@ test("the scoped read gives the store's page and our quantity, and nothing else"
   assert.deepEqual([...state.theirStock], [["V1", 1]]);
   assert.equal(state.rows.find((r) => r.variantId === "V1" && r.quantity === 2).otherStock, 1);
 });
+
+test("an added product gets its page also with Price Sync off or only 3-5 day stock, slow pairs without stock", async () => {
+  const { pagesForAddsLeftOver } = await import("./consignmentRun.js");
+  const merchantFields = { "Margin Method": "Percentage", "Minimum Margin (%)": 0.1, "Target Margin (%)": 0.15, "Min Margin Amount": 0, "Base Costs": 0, "VAT Rate": 0.21, "Offer Method": "Firm Range", "Offer Margin": 20 };
+  const choices = new Map([
+    ["FAST", { choice: "add", status: "pending" }],
+    ["SLOW", { choice: "add", status: "pending" }],
+    ["NONE", { choice: "add", status: "pending" }],
+    ["MADE", { choice: "add", status: "pending" }]
+  ]);
+  const row = (sku, size, ask) => ({ sku, size, selling_price_suggested: ask, vat_type: "Margin", quantity: 1, seller_record_id: "x" });
+  const pages = pagesForAddsLeftOver({
+    choices,
+    current: new Map(),
+    plan: { createProducts: [{ sku: "MADE" }] },
+    stock: [row("FAST", "42", 100)],
+    slowStock: [row("SLOW", "43", 100), row("FAST", "44", 90)],
+    merchantFields
+  });
+
+  const bySku = new Map(pages.map((p) => [p.sku, p]));
+  assert.deepEqual([...bySku.keys()].sort(), ["FAST", "SLOW"]);
+  assert.equal(bySku.get("FAST").variants[0].quantity, 1);
+  assert.equal(bySku.get("SLOW").variants[0].quantity, 0);
+  assert.ok(bySku.get("SLOW").variants[0].price > 0);
+});

@@ -31,6 +31,7 @@ import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSe
 import { expressOptionOn } from "./delivery.js";
 import { showsDeals, dealChanges, writeDealChanges } from "./bfDeals.js";
 import { nearestEnding, priceEnding } from "./storePricing.js";
+import { marketPricesForPages } from "./pagePrices.js";
 
 /*
  * Our consignment stock, whole - but only what ships fast.
@@ -718,6 +719,52 @@ export function blockingChoicesOnly(choices) {
 }
 
 /*
+ * The pages the plan does not make for products a store added.
+ *
+ * Two cases, both waiting for good before (06-12-2026):
+ *
+ *   Price Sync off. The plan judges our pairs against the shop's own price,
+ *   and a page that does not exist has none, so nothing was ever made. The
+ *   model is that we price a product once, when it is added, and the store
+ *   takes it from there - so the page is made at our price.
+ *
+ *   Only 3-5 day stock, in a store without a Partner location to put it on.
+ *   The page is made at the price of those pairs, with none of our stock on
+ *   it: the store promises 48h, so our run only stocks it once a pair that
+ *   ships in 48h comes in. (A store with a Partner location gets these from
+ *   the slow pass instead, stocked.)
+ *
+ * A product we hold nothing of at all still waits: there is no price to
+ * make the page at.
+ */
+export function pagesForAddsLeftOver({ choices, current, plan, stock, slowStock = [], merchantFields, customPrices = new Map(), ladders = new Map(), excludeSellerRecordId = null }) {
+  const planned = new Set(plan.createProducts.map((entry) => entry.sku));
+  const left = new Map([...(choices || new Map())].filter(([sku, chosen]) =>
+    chosen?.choice === "add" && chosen.status === "pending" && !current.has(sku) && !planned.has(sku)
+  ));
+
+  if (!left.size) return [];
+
+  const ofLeft = (rows) => (rows || []).filter((row) => left.has(normalizeSku(row.sku)));
+  const fast = ofLeft(stock);
+  const fastSkus = new Set(fast.map((row) => normalizeSku(row.sku)));
+  const slow = ofLeft(slowStock).filter((row) => !fastSkus.has(normalizeSku(row.sku)));
+
+  const { listings } = buildDesiredListings({
+    inventoryRows: [...fast, ...slow],
+    merchantFields,
+    customPrices,
+    priceSync: true,
+    excludeSellerRecordId
+  });
+
+  // The slow pairs give the page its price, never its stock.
+  const priced = listings.map((listing) => fastSkus.has(normalizeSku(listing.sku)) ? listing : { ...listing, quantity: 0 });
+
+  return planListings({ desired: priced, current, sizeLadders: ladders, choices: left, priceSync: true }).createProducts;
+}
+
+/*
  * Added in the catalogue, still waiting, with no page in the store and no
  * pair that ships in 48h: the ones only the slow pass can make.
  */
@@ -888,6 +935,25 @@ export async function runConsignmentForMerchant({
     priceSync
   });
 
+  /*
+    Every product a store adds gets its page, also where the plan above
+    makes none (Dario, 06-12-2026: "die producten moeten alsnog worden
+    aangemaakt, alleen zet onze run er onze stock niet op").
+  */
+  if (!partnerPass) {
+    plan.createProducts.push(...pagesForAddsLeftOver({
+      choices,
+      current,
+      plan,
+      stock,
+      slowStock: partnerLocationId ? [] : slowStock.filter((row) => fields["Labels On Contract?"] || !row.contract_labels_only),
+      merchantFields: fields,
+      customPrices,
+      ladders,
+      excludeSellerRecordId: (fields["Seller ID"] || [])[0] || null
+    }));
+  }
+
   const { setPrices, pricesLeftAlone } = dropPricesTheStoreOwns(plan, state.theirStock);
 
   /*
@@ -963,6 +1029,33 @@ export async function runConsignmentForMerchant({
       })
     : null;
 
+  /*
+    The first prices of the pages we are about to make, for the sizes we
+    hold none of: what autopricing would ask (pagePrices.js). Not for a
+    store with Express Option?, whose open sizes are the autopricing pass's
+    Standard variants already. Read fresh only when writing.
+  */
+  let pagePriced = 0;
+
+  if (plan.createProducts.length && !expressOptionOn(fields)) {
+    const market = await marketPricesForPages({
+      skus: plan.createProducts.map((entry) => entry.sku),
+      merchantRecordId: merchant.recordId,
+      merchantFields: fields,
+      supabaseUrl,
+      supabaseKey,
+      refresh: apply
+    }).catch((err) => {
+      console.error("PAGE PRICES NOT READ", { merchant: merchant.name, error: err.message });
+      return new Map();
+    });
+
+    for (const entry of plan.createProducts) {
+      entry.openPrices = market.get(String(entry.sku).toUpperCase().replace(/\s+/g, "-")) || null;
+      if (entry.openPrices?.size) pagePriced += 1;
+    }
+  }
+
   if (!apply) {
     const partner = await slowPass(false);
 
@@ -970,6 +1063,12 @@ export async function runConsignmentForMerchant({
       ...base,
       dryRun: true,
       ...counts,
+      pagePriced,
+      pagesPlanned: plan.createProducts.map((entry) => ({
+        sku: entry.sku,
+        held: entry.variants.filter((v) => v.quantity > 0).map((v) => `${v.size}:${v.price}`),
+        open: entry.openPrices ? [...entry.openPrices].map(([size, price]) => `${size}:${price}`) : []
+      })),
       partner: partner ? summarisePartner(partner) : undefined,
       // Only the slow pass hands its pairs back, to be remembered with the main ones.
       pricePairs: partnerPass ? pricesAfterThisRun({ listings, currentPrices, setPrices: plan.setPrices }) : undefined,
@@ -1203,11 +1302,10 @@ export async function runConsignmentForAll({
   }
 
   /*
-    The slow supplier stock, only when some store has a Partner location to
-    put it on.
+    The slow supplier stock: stocked on a Partner location where a store
+    has one, and the price of a page for an added product everywhere.
   */
-  const wantsSlow = wanted.some((m) => String(m.fields?.["Shopify Partner Location ID"] ?? "").trim());
-  const slowStock = wantsSlow ? await fetchConsignmentStock({ supabaseUrl, supabaseKey, slow: true }) : [];
+  const slowStock = await fetchConsignmentStock({ supabaseUrl, supabaseKey, slow: true });
 
   const skus = [...new Set(stock.map((row) => String(row.sku || "").trim().toUpperCase()))]
     .filter(Boolean)
@@ -1290,9 +1388,8 @@ export async function runChosenNow({
   if (!only.size) return { merchantName: merchant.name, skipped: "Nothing to do" };
   if (!fields["Consignment Sync?"]) return { merchantName: merchant.name, skipped: "Consignment Sync is off" };
 
-  const partner = String(fields["Shopify Partner Location ID"] ?? "").trim();
   const stock = await fetchConsignmentStock({ supabaseUrl, supabaseKey, skus: only });
-  const slowStock = partner ? await fetchConsignmentStock({ supabaseUrl, supabaseKey, slow: true, skus: only }) : [];
+  const slowStock = await fetchConsignmentStock({ supabaseUrl, supabaseKey, slow: true, skus: only });
 
   const codes = [...only].sort();
   const { ladders } = await ladderFor(codes, { stockx: createStockxClient() });

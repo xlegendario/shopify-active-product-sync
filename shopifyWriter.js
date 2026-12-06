@@ -491,7 +491,11 @@ export function createShopifyWriter({ graphql, locationId, apply = false, expres
           cheapest we could do it for, and nobody can buy it anyway because
           the policy below refuses it.
         */
-        price: String(held ? held.price : lowestFilledPrice),
+        /*
+          A size we hold none of: what autopricing asks for it when the
+          market knows it (pagePrices.js), else as below.
+        */
+        price: String(held ? held.price : entry.openPrices?.get(String(size)) ?? lowestFilledPrice),
         inventoryItem: { sku: entry.sku, tracked: true },
         /*
           Sold out has to mean sold out. Most of these shops let a customer
