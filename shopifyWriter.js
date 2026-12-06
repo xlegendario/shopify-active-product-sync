@@ -507,7 +507,12 @@ export function createShopifyWriter({ graphql, locationId, apply = false, expres
           buy what is not in stock, which is fine for their own goods and
           wrong for consignment: the pair is in somebody else's hands.
         */
-        inventoryPolicy: "DENY",
+        /*
+          CHANGED - unless the store sells its own products when they are
+          out of stock (06-12-2026): then a page we make does the same, and
+          a size sold without a pair is one we source (consignmentRun).
+        */
+        inventoryPolicy: entry.continueSellingWhenOutOfStock && !expressOption ? "CONTINUE" : "DENY",
         /*
           The shop's shelf carries the whole ladder at nothing; ours carries
           only what we hold.

@@ -27,7 +27,7 @@ import { createStockxClient } from "./stockxSizes.js";
 import { photoSources, photosForSkus, photosFor } from "./storePhotos.js";
 import { createShopifyWriter, applyPlan, productImageUrl } from "./shopifyWriter.js";
 import { wantsNormalizedPhotos, normalizedPhotoUrls, isNormalizedPhoto } from "./photoNormalize.js";
-import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSetting } from "./storeState.js";
+import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSetting, readSellsWithoutStock } from "./storeState.js";
 import { expressOptionOn } from "./delivery.js";
 import { showsDeals, dealChanges, writeDealChanges } from "./bfDeals.js";
 import { nearestEnding, priceEnding, sortEuSizes } from "./storePricing.js";
@@ -1093,6 +1093,23 @@ export async function runConsignmentForMerchant({
     counts.createProducts = plan.createProducts.length;
   }
 
+  /*
+    A page we make behaves like the store's own products when sold out:
+    orderable where theirs are, and we source the pair. Not on a store with
+    Express Option?, whose sizes are our stock only (Standard is the
+    orderable one there), and not on the slow location.
+  */
+  let sellsWithoutStock = null;
+
+  if (plan.createProducts.length && !partnerPass && !expressOptionOn(fields)) {
+    sellsWithoutStock = await readSellsWithoutStock(graphql, mainLocationId).catch((err) => {
+      console.error("STORE POLICY NOT READ", { merchant: merchant.name, error: err.message });
+      return null;
+    });
+
+    for (const entry of plan.createProducts) entry.continueSellingWhenOutOfStock = sellsWithoutStock === true;
+  }
+
   if (!apply) {
     const partner = await slowPass(false);
 
@@ -1101,6 +1118,7 @@ export async function runConsignmentForMerchant({
       dryRun: true,
       ...counts,
       pagePriced,
+      sellsWithoutStock,
       pagesPlanned: plan.createProducts.map((entry) => ({
         sku: entry.sku,
         held: entry.variants.filter((v) => v.quantity > 0).map((v) => `${v.size}:${v.price}`),

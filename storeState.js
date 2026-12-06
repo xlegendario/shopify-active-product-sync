@@ -492,3 +492,40 @@ export async function readStoreStateForSkus(graphql, { locationId, skus, alsoOur
     theirStock: new Map([...theirStock].filter(([, amount]) => amount > 0))
   };
 }
+
+/*
+ * Does this store sell its own products when they are out of stock?
+ *
+ * Shopify keeps that per variant (inventoryPolicy, or tracking switched off
+ * altogether), not as a shop setting. So it is read from the store's own
+ * variants - the newest hundred that have no level on our location - and
+ * the majority decides. A page we make for a product the store added then
+ * behaves like the rest of its shop (Dario, 06-12-2026): sizes we hold none
+ * of can be ordered where the store's own can, and we source the pair.
+ *
+ * null when the store has no variants of its own to go by.
+ */
+const OWN_POLICY = `
+  query OwnPolicy($ours: ID!) {
+    productVariants(first: 100, sortKey: ID, reverse: true) {
+      nodes {
+        inventoryPolicy
+        inventoryItem { tracked ours: inventoryLevel(locationId: $ours) { id } }
+      }
+    }
+  }
+`;
+
+export async function readSellsWithoutStock(graphql, locationId) {
+  const ours = toLocationGid(locationId);
+  if (!ours) return null;
+
+  const data = await graphql(OWN_POLICY, { ours });
+  const own = (data?.productVariants?.nodes || []).filter((v) => !v.inventoryItem?.ours);
+
+  if (!own.length) return null;
+
+  const sells = own.filter((v) => v.inventoryPolicy === "CONTINUE" || v.inventoryItem?.tracked === false).length;
+
+  return sells * 2 > own.length;
+}
