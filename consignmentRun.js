@@ -30,8 +30,8 @@ import { wantsNormalizedPhotos, normalizedPhotoUrls, isNormalizedPhoto } from ".
 import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSetting } from "./storeState.js";
 import { expressOptionOn } from "./delivery.js";
 import { showsDeals, dealChanges, writeDealChanges } from "./bfDeals.js";
-import { nearestEnding, priceEnding } from "./storePricing.js";
-import { marketPricesForPages } from "./pagePrices.js";
+import { nearestEnding, priceEnding, sortEuSizes } from "./storePricing.js";
+import { marketPricesForPages, stockxTitle } from "./pagePrices.js";
 
 /*
  * Our consignment stock, whole - but only what ships fast.
@@ -1037,9 +1037,21 @@ export async function runConsignmentForMerchant({
   */
   let pagePriced = 0;
 
-  if (plan.createProducts.length && !expressOptionOn(fields)) {
+  /*
+    And the products a store added that we hold nothing of ("We source
+    it" in the catalogue): a page too, every size at what autopricing asks
+    and sold out - the market is all there is to price it by (Dario,
+    06-12-2026). Waits while the market has no fresh price for it.
+  */
+  const marketKey = (sku) => String(sku).toUpperCase().replace(/\s+/g, "-");
+  const sourced = partnerPass || expressOptionOn(fields) ? [] : [...choices]
+    .filter(([sku, chosen]) => chosen?.choice === "add" && chosen.status === "pending" && !current.has(sku) &&
+      !plan.createProducts.some((entry) => entry.sku === sku))
+    .map(([sku]) => sku);
+
+  if ((plan.createProducts.length || sourced.length) && !expressOptionOn(fields)) {
     const market = await marketPricesForPages({
-      skus: plan.createProducts.map((entry) => entry.sku),
+      skus: [...plan.createProducts.map((entry) => entry.sku), ...sourced],
       merchantRecordId: merchant.recordId,
       merchantFields: fields,
       supabaseUrl,
@@ -1051,9 +1063,34 @@ export async function runConsignmentForMerchant({
     });
 
     for (const entry of plan.createProducts) {
-      entry.openPrices = market.get(String(entry.sku).toUpperCase().replace(/\s+/g, "-")) || null;
+      entry.openPrices = market.get(marketKey(entry.sku)) || null;
       if (entry.openPrices?.size) pagePriced += 1;
     }
+
+    for (const sku of sourced) {
+      const open = market.get(marketKey(sku));
+      if (!open?.size) continue;
+
+      const named = await stockxTitle(sku, { supabaseUrl, supabaseKey }).catch(() => null);
+      if (!named) continue;
+
+      const sizes = sortEuSizes((ladders.get(sku)?.length ? ladders.get(sku) : [...open.keys()]).map((size) => sizeKey(size)));
+
+      plan.createProducts.push({
+        sku,
+        title: named.title,
+        brand: named.brand,
+        // No photo anywhere: a draft, as the autopricing pages do.
+        draft: choices.get(sku)?.photos === "own" || !photosFor(photos, sku).length,
+        sizes,
+        variants: [],
+        openPrices: open,
+        continueSellingWhenOutOfStock: false
+      });
+      pagePriced += 1;
+    }
+
+    counts.createProducts = plan.createProducts.length;
   }
 
   if (!apply) {
@@ -1307,7 +1344,12 @@ export async function runConsignmentForAll({
   */
   const slowStock = await fetchConsignmentStock({ supabaseUrl, supabaseKey, slow: true });
 
-  const skus = [...new Set(stock.map((row) => String(row.sku || "").trim().toUpperCase()))]
+  /*
+    Plus whatever a store added that we hold none of, so the page made for
+    it (a product we source) has its size ladder and photos too.
+  */
+  const sourcedSkus = await pendingAddSkus({ supabaseUrl, supabaseKey }).catch(() => []);
+  const skus = [...new Set([...stock.map((row) => String(row.sku || "").trim().toUpperCase()), ...sourcedSkus])]
     .filter(Boolean)
     .sort();
 
@@ -1360,6 +1402,18 @@ export async function runConsignmentForAll({
     apply,
     results
   };
+}
+
+/* Every style code some store added and still waits for, in all stores. */
+async function pendingAddSkus({ supabaseUrl, supabaseKey }) {
+  const response = await fetch(
+    String(supabaseUrl).replace(/[/]+$/, "") + "/rest/v1/store_catalogue_choices?select=sku&choice=eq.add&status=eq.pending&limit=5000",
+    { headers: { apikey: supabaseKey, Authorization: "Bearer " + supabaseKey } }
+  );
+
+  if (!response.ok) return [];
+
+  return [...new Set((await response.json()).map((row) => normalizeSku(row.sku)).filter(Boolean))];
 }
 
 /*

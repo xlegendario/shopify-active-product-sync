@@ -71,3 +71,30 @@ export async function marketPricesForPages({
 
   return prices;
 }
+
+/*
+ * Name and brand of a style nobody holds, for its page: from the trend
+ * list, else StockX's, as the autopricing pages do (standardPages.js).
+ * null when neither knows it.
+ */
+import { createStockxClient } from "./stockxSizes.js";
+
+let stockx = null;
+
+export async function stockxTitle(sku, { supabaseUrl = process.env.SUPABASE_URL, supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY } = {}) {
+  const wanted = clean(sku);
+
+  // The trend list already named it for the store that saw it there.
+  if (supabaseUrl && supabaseKey) {
+    const [row] = await supabase({ supabaseUrl, supabaseKey })
+      .select("store_trend_suggestions", "select=name,brand&name=not.is.null&limit=1&sku=eq." + encodeURIComponent(wanted))
+      .catch(() => []);
+    if (row?.name) return { title: row.name, brand: row.brand || "" };
+  }
+
+  stockx = stockx || createStockxClient();
+  const search = await stockx.call(`https://api.stockx.com/v2/catalog/search?query=${encodeURIComponent(wanted)}`);
+  const hit = (search?.products || []).find((p) => clean(p.styleId) === wanted);
+
+  return hit ? { title: hit.title || wanted, brand: hit.brand || "" } : null;
+}

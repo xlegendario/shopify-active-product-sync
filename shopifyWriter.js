@@ -469,10 +469,15 @@ export function createShopifyWriter({ graphql, locationId, apply = false, expres
 
     const filled = new Map(entry.variants.map((v) => [String(v.size), v]));
 
+    /*
+      A page with none of our pairs at all (a product we source, pagePrices)
+      falls back to its dearest market price, as the autopricing pages do:
+      a sold-out size at nought reads as "from 0" on the card.
+    */
     const lowestFilledPrice = entry.variants.reduce(
       (lowest, variant) => (lowest === null || variant.price < lowest ? variant.price : lowest),
       null
-    ) ?? 0;
+    ) ?? (entry.openPrices?.size ? Math.max(...entry.openPrices.values()) : 0);
 
     const theirs = await theirShelf();
 
