@@ -78,3 +78,22 @@ test("Standard is never dearer than an Express that can be bought; a sold-out Ex
   assert.deepEqual(plan.update.map((u) => [u.id, u.price]), [["s42", "150.00"]]);
   assert.deepEqual(plan.create.map((c) => [c.size, c.price]), [["43", "190.00"], ["44", "250.00"]]);
 });
+
+test("a Standard the store prices itself is kept, but still never above a buyable Express", () => {
+  const sold = (variant, available) => ({ ...variant, availableForSale: available });
+  const plan = planStandard({
+    product: page([
+      sold(v("gid://shopify/ProductVariant/1", "42", "Express", 150), true),
+      v("gid://shopify/ProductVariant/2", "42", "Standard", 120),
+      sold(v("gid://shopify/ProductVariant/3", "43", "Express", 150), true),
+      v("gid://shopify/ProductVariant/4", "43", "Standard", 170),
+      v("gid://shopify/ProductVariant/5", "44", "Standard", 99)
+    ]),
+    wanted: [{ size: "42", price: 140 }, { size: "43", price: 130 }],
+    keep: new Set(["2", "4", "5"])
+  });
+
+  assert.deepEqual(plan.update.map((u) => [u.id, u.price]), [["gid://shopify/ProductVariant/4", "150.00"]]);
+  assert.deepEqual(plan.remove, []);
+  assert.deepEqual(plan.create, []);
+});

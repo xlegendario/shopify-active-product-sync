@@ -126,12 +126,18 @@ function sizesOutOfOrder(product) {
  * product:  the page as PAGE reads it (one product node)
  * wanted:   [{ size, price }] - the open autoprice sizes for this SKU
  */
-export function planStandard({ product, wanted }) {
+export function planStandard({ product, wanted, keep = new Set() }) {
   const sizeOption = (product.options || []).find((o) => SIZE_OPTION_NAMES.test(String(o.name || "").trim()))
     || (product.options || [])[0];
   const deliveryOption = (product.options || []).find((o) => DELIVERY_NAMES.test(String(o.name || "").trim()));
 
   const variants = product.variants?.nodes || [];
+  /*
+    Standard variants the store prices itself (a custom price, or Lojiq
+    pricing switched off for the size in the portal): never written or
+    removed here. keep holds their numeric variant ids.
+  */
+  const theirs = (v) => keep.has(String(v.id || "").replace(/\D/g, ""));
   const standard = new Map(variants.filter(isStandardVariant).map((v) => [sizeOf(v), v]));
 
   /*
@@ -171,12 +177,17 @@ export function planStandard({ product, wanted }) {
     const price = (cap !== undefined && cap < Number(w.price) ? cap : Number(w.price)).toFixed(2);
     const have = standard.get(size);
 
+    if (have && theirs(have)) continue;
     if (!have) create.push({ size, price });
     else if (Number(have.price).toFixed(2) !== price || have.inventoryPolicy !== "CONTINUE") update.push({ id: have.id, size, price });
   }
 
   for (const [size, v] of standard) {
-    if (!want.has(size)) remove.push({ id: v.id, size });
+    if (!want.has(size) && !theirs(v)) remove.push({ id: v.id, size });
+
+    // The store's own Standard price still stays under an Express that can be bought.
+    const cap = expressPrice.get(size);
+    if (theirs(v) && cap !== undefined && Number(v.price) > cap) update.push({ id: v.id, size, price: cap.toFixed(2) });
   }
 
   // The size values a new Standard variant brings that the page does not have yet.
@@ -234,7 +245,7 @@ async function findPage(graphql, sku, productId = null) {
  *
  * listingsBySku: Map(sku -> [{ size, price }]) of the OPEN autoprice rows.
  */
-export async function writeStandardVariants({ graphql, skus, listingsBySku, apply = false, pageIds = new Map(), log = console }) {
+export async function writeStandardVariants({ graphql, skus, listingsBySku, apply = false, pageIds = new Map(), keep = new Set(), log = console }) {
   const tally = { pages: 0, missingPage: 0, optionAdded: 0, created: 0, updated: 0, removed: 0, failed: 0 };
   const problems = [];
   const missing = [];
@@ -258,7 +269,7 @@ export async function writeStandardVariants({ graphql, skus, listingsBySku, appl
 
       tally.pages += 1;
 
-      let plan = planStandard({ product: page, wanted: listingsBySku.get(sku) || [] });
+      let plan = planStandard({ product: page, wanted: listingsBySku.get(sku) || [], keep });
 
       if (!plan.create.length && !plan.update.length && !plan.remove.length && !sizesOutOfOrder(page)) continue;
 
@@ -276,7 +287,7 @@ export async function writeStandardVariants({ graphql, skus, listingsBySku, appl
 
         if (apply) {
           page = await findPage(graphql, sku, page.id);
-          plan = planStandard({ product: page, wanted: listingsBySku.get(sku) || [] });
+          plan = planStandard({ product: page, wanted: listingsBySku.get(sku) || [], keep });
         }
       }
 

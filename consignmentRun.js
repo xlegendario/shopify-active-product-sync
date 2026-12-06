@@ -219,6 +219,51 @@ function afterPlan(rows, plan) {
  * Read per merchant, because a price is one shop's answer and means
  * nothing in another.
  */
+/*
+ * Which variant a custom or own price was set on. A store with Express and
+ * Standard (delivery.js) has two variants per size, and "SKU|size" alone
+ * cannot tell them apart: a Standard price would land on the Express
+ * variant that carries our pair. Kept beside the plain map, as
+ * map.byVariant: "SKU|size" -> [{ variantId (numeric), value }].
+ */
+function remember(map, key, variantId, value) {
+  const id = String(variantId ?? "").replace(/\D/g, "");
+  if (!id) return;
+  if (!map.byVariant) map.byVariant = new Map();
+  if (!map.byVariant.has(key)) map.byVariant.set(key, []);
+  map.byVariant.get(key).push({ variantId: id, value });
+}
+
+const numericId = (gid) => String(gid ?? "").replace(/\D/g, "");
+
+/*
+ * For a store with Express and Standard: keep, per size, only the custom
+ * or own price that was set on the variant our stock goes on (the one in
+ * the store state, never a Standard). A size whose variant we cannot place
+ * is left out rather than guessed. Works for the price map and the own set.
+ */
+export function onlyOurVariants(entries, stateRows) {
+  const byVariant = entries?.byVariant;
+  if (!byVariant) return entries;
+
+  const ours = new Map(
+    (stateRows || [])
+      .filter((row) => row.variantId)
+      .map((row) => [`${normalizeSku(row.sku)}|${sizeKey(row.size)}`, numericId(row.variantId)])
+  );
+
+  const isSet = entries instanceof Set;
+  const kept = isSet ? new Set() : new Map();
+
+  for (const key of isSet ? entries : entries.keys()) {
+    const hit = (byVariant.get(key) || []).find((e) => e.variantId === ours.get(key));
+    if (!hit) continue;
+    if (isSet) kept.add(key); else kept.set(key, hit.value);
+  }
+
+  return kept;
+}
+
 export async function customPricesFor(merchantRecordId, { supabaseUrl, supabaseKey }) {
   const prices = new Map();
 
@@ -235,7 +280,7 @@ export async function customPricesFor(merchantRecordId, { supabaseUrl, supabaseK
   for (let offset = 0; ; offset += page) {
     const url =
       base + "/rest/v1/store_listings" +
-      "?select=sku,size,custom_price" +
+      "?select=sku,size,custom_price,shopify_variant_id" +
       "&merchant_record_id=eq." + encodeURIComponent(merchantRecordId) +
       "&price_mode=eq.custom" +
       "&custom_price=gt.0" +
@@ -258,6 +303,7 @@ export async function customPricesFor(merchantRecordId, { supabaseUrl, supabaseK
       if (!sku || !size) continue;
 
       prices.set(sku + "|" + size, Number(row.custom_price));
+      remember(prices, sku + "|" + size, row.shopify_variant_id, Number(row.custom_price));
     }
 
     if (rows.length < page) break;
@@ -335,7 +381,7 @@ export async function ownPricedFor(merchantRecordId, { supabaseUrl, supabaseKey 
   for (let offset = 0; ; offset += page) {
     const response = await fetch(
       base + "/rest/v1/store_listings" +
-        "?select=sku,size" +
+        "?select=sku,size,shopify_variant_id" +
         "&merchant_record_id=eq." + encodeURIComponent(merchantRecordId) +
         "&price_mode=eq.own" +
         "&order=id.asc&limit=" + page + "&offset=" + offset,
@@ -350,7 +396,10 @@ export async function ownPricedFor(merchantRecordId, { supabaseUrl, supabaseKey 
       const sku = normalizeSku(row.sku);
       const size = sizeKey(row.size);
 
-      if (sku && size) own.add(sku + "|" + size);
+      if (sku && size) {
+        own.add(sku + "|" + size);
+        remember(own, sku + "|" + size, row.shopify_variant_id, true);
+      }
     }
 
     if (rows.length < page) break;
@@ -400,8 +449,16 @@ export async function customPriceRowsFor(merchantRecordId, { supabaseUrl, supaba
   return rows;
 }
 
-export function customPricesOffOurStock(rows, listings, ending = 0) {
+export function customPricesOffOurStock(rows, listings, ending = 0, stateRows = null) {
   const ours = new Set(listings.map((listing) => `${normalizeSku(listing.sku)}|${sizeKey(listing.size)}`));
+  /*
+    With Express and Standard, the size we hold has a second variant that is
+    not ours: a custom price on that one (Standard) is written here like any
+    other. Without state rows, the size as a whole counts as ours.
+  */
+  const ourVariant = stateRows
+    ? new Map(stateRows.filter((r) => r.variantId).map((r) => [`${normalizeSku(r.sku)}|${sizeKey(r.size)}`, numericId(r.variantId)]))
+    : null;
   const changes = [];
 
   for (const row of rows) {
@@ -410,7 +467,7 @@ export function customPricesOffOurStock(rows, listings, ending = 0) {
     const price = nearestEnding(Number(row.custom_price), ending);
 
     if (!sku || !size || !(price > 0) || !row.shopify_variant_id || !row.shopify_product_id) continue;
-    if (ours.has(`${sku}|${size}`)) continue;
+    if (ours.has(`${sku}|${size}`) && (!ourVariant || !ourVariant.has(`${sku}|${size}`) || ourVariant.get(`${sku}|${size}`) === numericId(row.shopify_variant_id))) continue;
     if (Number(row.store_price) === price) continue;
 
     changes.push({
@@ -842,7 +899,11 @@ export async function runConsignmentForMerchant({
   // A whole number typed as a custom price still lands on the store's
   // Price Ending (UNION: 100 -> 99,95).
   const ending = priceEnding(fields);
+  const customByVariant = customPrices.byVariant;
   customPrices = new Map([...customPrices].map(([key, price]) => [key, nearestEnding(price, ending)]));
+  if (customByVariant) {
+    customPrices.byVariant = new Map([...customByVariant].map(([key, list]) => [key, list.map((e) => ({ ...e, value: nearestEnding(e.value, ending) }))]));
+  }
 
   /*
     CHANGED - Product Sync? is no longer read. Which pages we make is now
@@ -903,6 +964,12 @@ export async function runConsignmentForMerchant({
     alsoOurs: otherOurs && otherOurs !== locationId ? [otherOurs] : []
   });
 
+  // Express and Standard: only the prices set on the variant our pair goes on (never Standard's).
+  if (expressOptionOn(fields)) {
+    customPrices = onlyOurVariants(customPrices, state.rows);
+    ownPriced = onlyOurVariants(ownPriced, state.rows);
+  }
+
   const currentPrices = new Map(
     state.rows
       .filter((row) => row.price > 0)
@@ -962,7 +1029,7 @@ export async function runConsignmentForMerchant({
     custom price is the shop setting it.
   */
   const customElsewhere = priceSync && !partnerPass
-    ? customPricesOffOurStock(await customPriceRowsFor(merchant.recordId, { supabaseUrl, supabaseKey }), listings, ending)
+    ? customPricesOffOurStock(await customPriceRowsFor(merchant.recordId, { supabaseUrl, supabaseKey }), listings, ending, expressOptionOn(fields) ? state.rows : null)
         .filter((change) => !only || only.has(normalizeSku(change.sku)))
     : [];
 

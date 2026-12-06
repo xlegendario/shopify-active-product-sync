@@ -162,7 +162,19 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     // With own margins, a product back in test mode keeps its Standard sizes as they are.
     const standardSkus = own ? skus.filter((sku) => liveSkus.has(sku)) : skus;
 
-    shopify = await writeStandardVariants({ graphql, skus: standardSkus, listingsBySku, apply, log });
+    /*
+      Sizes the store prices itself in the portal (custom, or Lojiq pricing
+      off): their Standard variant keeps its price. Before 06-12-2026 this
+      wrote over it every six hours, and the consignment run put it back.
+    */
+    const keep = new Set(
+      (await db.select(
+        "store_listings",
+        "select=shopify_variant_id&status=eq.active&price_mode=in.(custom,own)&order=id.asc&merchant_record_id=eq." + encodeURIComponent(merchantId)
+      ).catch(() => [])).map((r) => String(r.shopify_variant_id || "").replace(/\D/g, "")).filter(Boolean)
+    );
+
+    shopify = await writeStandardVariants({ graphql, skus: standardSkus, listingsBySku, apply, keep, log });
 
     /*
       A pair the store chose that has no page yet - nobody ever held it, so
@@ -187,7 +199,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
       const madeNow = [...pages.created, ...pages.drafts].filter((p) => p.productId);
       const second = apply && madeNow.length
         ? await writeStandardVariants({
-          graphql, skus: madeNow.map((p) => p.sku), listingsBySku, apply, log,
+          graphql, skus: madeNow.map((p) => p.sku), listingsBySku, apply, keep, log,
           pageIds: new Map(madeNow.map((p) => [p.sku, p.productId]))
         })
         : null;
