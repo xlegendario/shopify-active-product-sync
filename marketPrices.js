@@ -277,6 +277,7 @@ export async function readDewuFee({ airtableToken, airtableBaseId }) {
  * ------------------------------------------------------------------ */
 
 const HOURS = 3600000;
+const API_SKIP_WHILE_PRO_HOURS = Number(process.env.AUTOPRICE_API_SKIP_WHILE_PRO_HOURS || 30);
 
 /*
  * Refreshes whatever is due for each SKU and writes it to market_prices.
@@ -334,7 +335,18 @@ export async function refreshMarketPrices(skus, {
         product.updated_at = new Date().toISOString();
       }
 
-      if (product.stockx_product_id && due(product.api_checked_at, every.stockx_api)) {
+      /*
+        The API price is only a stand-in for Pro (usableCosts takes Pro per
+        size whenever it is under 36 hours old). Reading it for products Pro
+        priced recently cost ~9,400 calls a day on the StockX key shared with
+        the portal, the outsource engine and Woovin, and pushed it into 429.
+        It is read again once Pro's last real prices are 30 hours old, which
+        leaves it in place before Pro's own 36 hours run out.
+      */
+      const proFresh =
+        product.pro_priced_at && now - new Date(product.pro_priced_at).getTime() < API_SKIP_WHILE_PRO_HOURS * HOURS;
+
+      if (product.stockx_product_id && !proFresh && due(product.api_checked_at, every.stockx_api)) {
         note("stockx_api", await readStockxApi(client, product));
         product.api_checked_at = new Date().toISOString();
       }
@@ -354,7 +366,7 @@ export async function refreshMarketPrices(skus, {
     }
 
     // Pro times are the extension's to write; never put back an old one.
-    const { pro_checked_at, ...row } = product;
+    const { pro_checked_at, pro_priced_at, ...row } = product;
     try {
       await db.upsert("market_products", [row], "sku");
       if (prices.length) await db.upsert("market_prices", prices, "sku,size,source");
@@ -410,7 +422,14 @@ export async function storeProPrices({ db, sku, sizes, failed = false }) {
   */
   if (db.remove) await db.remove("market_prices", `sku=eq.${encodeURIComponent(clean(sku))}&source=eq.stockx_pro`);
   if (unique.length) await db.upsert("market_prices", unique, "sku,size,source");
-  await db.upsert("market_products", [{ sku: clean(sku), pro_checked_at: at }], "sku");
+
+  // pro_checked_at moves on every read; pro_priced_at only when Pro gave
+  // prices, which is what lets the API read be skipped (refreshMarketPrices).
+  await db.upsert(
+    "market_products",
+    [{ sku: clean(sku), pro_checked_at: at, ...(unique.length ? { pro_priced_at: at } : {}) }],
+    "sku"
+  );
 
   return unique.length;
 }
