@@ -289,7 +289,7 @@ export async function catalogueChoicesFor(merchantRecordId, { supabaseUrl, supab
   for (let from = 0; ; from += page) {
     const response = await fetch(
       String(supabaseUrl).replace(/[/]+$/, "") + "/rest/v1/store_catalogue_choices" +
-        "?select=sku,choice,photos,status" +
+        "?select=sku,choice,photos,status,sell_without_stock" +
         "&merchant_record_id=eq." + encodeURIComponent(merchantRecordId) +
         "&order=sku.asc",
       {
@@ -309,7 +309,7 @@ export async function catalogueChoicesFor(merchantRecordId, { supabaseUrl, supab
 
     for (const row of rows) {
       const sku = normalizeSku(row.sku);
-      if (sku) choices.set(sku, { choice: row.choice, photos: row.photos, status: row.status });
+      if (sku) choices.set(sku, { choice: row.choice, photos: row.photos, status: row.status, sellWithoutStock: row.sell_without_stock ?? null });
     }
 
     if (rows.length < page) break;
@@ -1102,12 +1102,17 @@ export async function runConsignmentForMerchant({
   let sellsWithoutStock = null;
 
   if (plan.createProducts.length && !partnerPass && !expressOptionOn(fields)) {
-    sellsWithoutStock = await readSellsWithoutStock(graphql, mainLocationId).catch((err) => {
-      console.error("STORE POLICY NOT READ", { merchant: merchant.name, error: err.message });
-      return null;
-    });
+    // What the store chose when adding ("Sizes without stock"); else like its own products.
+    const chosen = (entry) => choices.get(entry.sku)?.sellWithoutStock ?? null;
 
-    for (const entry of plan.createProducts) entry.continueSellingWhenOutOfStock = sellsWithoutStock === true;
+    if (plan.createProducts.some((entry) => chosen(entry) === null)) {
+      sellsWithoutStock = await readSellsWithoutStock(graphql, mainLocationId).catch((err) => {
+        console.error("STORE POLICY NOT READ", { merchant: merchant.name, error: err.message });
+        return null;
+      });
+    }
+
+    for (const entry of plan.createProducts) entry.continueSellingWhenOutOfStock = chosen(entry) ?? sellsWithoutStock === true;
   }
 
   if (!apply) {
