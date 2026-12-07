@@ -18,6 +18,7 @@
 import { priceSize, readOwnBands, allowedSources } from "./autoprice.js";
 import { refreshMarketPrices, readDewuFee, supabase } from "./marketPrices.js";
 import { normalizeSize as sizeKey } from "./sizes.js";
+import { STORE_MARGINS } from "./storePricing.js";
 
 const clean = (sku) => String(sku || "").trim().toUpperCase().replace(/\s+/g, "-");
 
@@ -46,10 +47,16 @@ export async function marketPricesForPages({
     await refreshMarketPrices(wanted, { db, retailedKey: "", dewuFee, skipDewu: skipDewu || dewuFee === null, log });
   }
 
-  const [settings] = merchantFields?.["Autopricing?"] && merchantRecordId
+  /*
+    The store's own margins: the ones it saved for its Lojiq Stock in the
+    portal (put on the fields by the consignment run), else its autopricing
+    settings when it has the subscription.
+  */
+  const injected = readOwnBands(merchantFields?.[STORE_MARGINS]);
+  const [settings] = !injected.length && merchantFields?.["Autopricing?"] && merchantRecordId
     ? await db.select("autoprice_settings", "select=margin_bands&merchant_record_id=eq." + encodeURIComponent(merchantRecordId)).catch(() => [])
     : [];
-  const ownBands = readOwnBands(settings?.margin_bands);
+  const ownBands = injected.length ? injected : readOwnBands(settings?.margin_bands);
 
   const observations = new Map();
   const list = "(" + wanted.map((s) => `"${s}"`).join(",") + ")";
