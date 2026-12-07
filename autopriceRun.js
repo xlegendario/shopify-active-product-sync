@@ -58,6 +58,24 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     // Autopricing covers the whole active catalogue, not only what we added.
     const products = await db.select("store_catalogue_products", "select=sku&status=eq.active&order=sku.asc&" + forStore);
     skus = products.map((p) => p.sku);
+
+    /*
+      And what the store added that has no page yet ("We source it"): on a
+      store with Express Option? this pass builds that page, so it has to be
+      in scope, and live - the store chose it to sell (Dario, 07-12-2026).
+      Once built it goes into autoprice_live below and stays live.
+    */
+    const onPage = new Set(skus.map(clean));
+    const adds = await db.select(
+      "store_catalogue_choices",
+      "select=sku&choice=eq.add&status=eq.pending&order=sku.asc&merchant_record_id=eq." + encodeURIComponent(merchantId)
+    ).catch(() => []);
+    for (const add of adds) {
+      const sku = clean(add.sku);
+      if (!sku || onPage.has(sku)) continue;
+      skus.push(sku);
+      liveSkus.add(sku);
+    }
   } else if (!skus) {
     const choices = await db.select(
       "store_catalogue_choices",
@@ -215,6 +233,12 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
       });
 
       const madeNow = [...pages.created, ...pages.drafts].filter((p) => p.productId);
+
+      // A page made for a product the store added stays live from here on.
+      if (apply && madeNow.length && own && subscribed) {
+        await db.insertNew("autoprice_live", madeNow.map((p) => ({ merchant_record_id: merchantId, sku: clean(p.sku) })), "merchant_record_id,sku")
+          .catch((err) => log.error("AUTOPRICE LIVE NOT SAVED", { merchant: merchant["Client ID"], error: err.message }));
+      }
       const second = apply && madeNow.length
         ? await writeStandardVariants({
           graphql, skus: madeNow.map((p) => p.sku), listingsBySku, apply, keep, log,
