@@ -14,6 +14,12 @@ import { expressOptionOn } from "./delivery.js";
 import { writeStandardVariants } from "./standardWriter.js";
 import { createMissingPages } from "./standardPages.js";
 
+/*
+ * Products a store may put on autopricing without the subscription
+ * (Dario, 06-12-2026). KEEP IN STEP with FREE_AUTOPRICING in the portal.
+ */
+export const FREE_AUTOPRICING = 10;
+
 const clean = (sku) => String(sku || "").trim().toUpperCase().replace(/\s+/g, "-");
 
 export async function autopriceMerchant({ merchant, env = process.env, refresh = true, onlySkus = null, graphql = null, apply = true, photoSources = [], log = console }) {
@@ -23,22 +29,32 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
   const forStore = "merchant_record_id=eq." + encodeURIComponent(merchantId);
 
   /*
-    A store with Autopricing? ticked in Merchants prices with its own margins
-    (autoprice_settings, set in the portal). Unticked, the row is kept but
-    not used: the store is priced as before (Firm Range, Price Sync?).
+    A store prices with its own margins (autoprice_settings, set in the
+    portal's Pricing tab) when it has a row there and one of:
+      - Autopricing? ticked in Merchants: the subscription, every active
+        product, with a test mode for the ones not put live yet;
+      - margins saved in the Pricing tab (lojiq_stock), so its Lojiq Stock
+        and its autopricing follow the same margins;
+      - products on the free autopricing (FREE_AUTOPRICING, any store with a
+        Shopify token).
+    Without any of those the row is kept but not used: priced as before
+    (Firm Range, Price Sync?).
   */
-  const [settingsRow] = merchant["Autopricing?"]
-    ? await db.select("autoprice_settings", "select=margin_bands&" + forStore).catch(() => [])
-    : [];
+  const subscribed = Boolean(merchant["Autopricing?"]);
+  const [settingsRow] = await db.select("autoprice_settings", "select=margin_bands,lojiq_stock&" + forStore)
+    .catch(() => db.select("autoprice_settings", "select=margin_bands&" + forStore))
+    .catch(() => []);
   const ownBands = readOwnBands(settingsRow?.margin_bands);
-  const own = ownBands.length > 0;
-  const liveSkus = own
-    ? new Set((await db.select("autoprice_live", "select=sku&order=sku.asc&" + forStore).catch(() => [])).map((r) => clean(r.sku)))
-    : new Set();
+  const allLive = ownBands.length
+    ? (await db.select("autoprice_live", "select=sku,live_since&order=live_since.asc,sku.asc&" + forStore).catch(() => [])).map((r) => clean(r.sku))
+    : [];
+  // Without the subscription only the first FREE_AUTOPRICING products count; the portal refuses more.
+  const liveSkus = new Set(subscribed ? allLive : allLive.slice(0, FREE_AUTOPRICING));
+  const own = ownBands.length > 0 && (subscribed || settingsRow?.lojiq_stock === true || liveSkus.size > 0);
 
   let skus = onlySkus;
 
-  if (!skus && own) {
+  if (!skus && own && subscribed) {
     // Autopricing covers the whole active catalogue, not only what we added.
     const products = await db.select("store_catalogue_products", "select=sku&status=eq.active&order=sku.asc&" + forStore);
     skus = products.map((p) => p.sku);
@@ -48,6 +64,8 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
       "select=sku&choice=eq.add&merchant_record_id=eq." + encodeURIComponent(merchantId) + "&order=sku.asc"
     );
     skus = choices.map((c) => c.sku);
+    // The free products are the store's own, not always ones it added from us.
+    if (own) skus = [...skus, ...liveSkus];
   }
 
   skus = [...new Set(skus.map(clean).filter(Boolean))];
@@ -70,7 +88,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
       the stand-in for Pro there, so it is read once a day instead of every
       six hours - Pro keeps them fresh.
     */
-    const every = own ? { stockx_api: 24, dewu: 24, goat: 24 } : undefined;
+    const every = own && subscribed ? { stockx_api: 24, dewu: 24, goat: 24 } : undefined;
 
     market = await refreshMarketPrices(skus, { db, retailedKey, dewuFee, skipDewu, log, ...(every ? { every } : {}) });
   }
@@ -113,7 +131,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
       come down slowly from: the store sees the price its margins give, and
       sees a margin change straight away.
     */
-    const inTest = own && !liveSkus.has(sku);
+    const inTest = own && subscribed && !liveSkus.has(sku);
     const d = priceSize({
       observations: observations.get(key) || {}, previous: inTest ? null : previous.get(key) || null,
       merchantFields: merchant, ownBands: own ? ownBands : null, now
@@ -154,13 +172,13 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     for (const r of rows) {
       if (r.status !== "open" || !(r.price > 0)) continue;
       // With own margins only live products, the same test mode as without Express.
-      if (own && !liveSkus.has(r.sku)) continue;
+      if (own && subscribed && !liveSkus.has(r.sku)) continue;
       if (!listingsBySku.has(r.sku)) listingsBySku.set(r.sku, []);
       listingsBySku.get(r.sku).push({ size: r.size, price: r.price });
     }
 
     // With own margins, a product back in test mode keeps its Standard sizes as they are.
-    const standardSkus = own ? skus.filter((sku) => liveSkus.has(sku)) : skus;
+    const standardSkus = own && subscribed ? skus.filter((sku) => liveSkus.has(sku)) : skus;
 
     /*
       Sizes the store prices itself in the portal (custom, or Lojiq pricing

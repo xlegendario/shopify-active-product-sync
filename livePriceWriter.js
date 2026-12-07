@@ -14,10 +14,11 @@
  *   - a closed size (no fresh cost): its price stays as it was;
  *   - a size whose shop price already is the autopricing price.
  *
- * NOT YET - sizes with Lojiq consignment stock in the store. The consignment
- * push prices those too, every 30 minutes, so the two would take turns. Fine
- * for a store without our stock; to be settled (lowest of the two wins)
- * before such a store gets stock.
+ *   - a size we push a price for (shopify_price set): Lojiq Stock is priced
+ *     by the consignment push every 30 minutes, with the same margins since
+ *     the Pricing tab (07-12-2026). Writing it here as well would have the
+ *     two take turns. Every store gets free autopricing now, most of them
+ *     with our stock, so this had to be settled before that went out.
  */
 const UPDATE = `
   mutation autopriceLive($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
@@ -37,7 +38,7 @@ const gid = (kind, id) => (String(id).startsWith("gid://") ? String(id) : `gid:/
  */
 export function planLivePrices({ listings, prices }) {
   const changes = [];
-  const skipped = { custom: 0, own: 0, same: 0, noPrice: 0 };
+  const skipped = { custom: 0, own: 0, ours: 0, same: 0, noPrice: 0 };
 
   for (const l of listings) {
     if (!l.shopify_variant_id || !l.shopify_product_id) continue;
@@ -47,6 +48,7 @@ export function planLivePrices({ listings, prices }) {
     if (!(price > 0)) { skipped.noPrice += 1; continue; }
     if (Number(l.custom_price) > 0 || l.price_mode === "custom") { skipped.custom += 1; continue; }
     if (l.price_mode === "own") { skipped.own += 1; continue; }
+    if (Number(l.shopify_price) > 0) { skipped.ours += 1; continue; }
 
     const now = Number(l.store_price ?? l.shopify_price);
 

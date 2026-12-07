@@ -273,6 +273,58 @@ export function targetBuyingPrice({ sellingPrice, vatType, merchantFields }) {
  * price. The bands are walked from the bottom: the first one whose answer
  * lands inside it is the answer.
  */
+/*
+ * The store's own margins, from the Pricing tab in the portal
+ * (autoprice_settings.margin_bands, with lojiq_stock on).
+ *
+ * Not a Merchants field: the consignment run reads them from Supabase and
+ * puts them on the merchant's fields under this name, so every price below
+ * that takes merchantFields can see them. Dario, 06-12-2026: one set of
+ * margins for Lojiq Stock and autopricing alike. The Firm Range in Merchants
+ * stays the agreement (the order limit); a store without its own margins is
+ * priced on it as before.
+ */
+export const STORE_MARGINS = "Store Margins (portal)";
+
+export function readStoreMargins(raw) {
+  return (Array.isArray(raw) ? raw : [])
+    .map((b) => ({ from: Number(b?.from), margin: Number(b?.margin) }))
+    .filter((b) => Number.isFinite(b.from) && b.from >= 0 && Number.isFinite(b.margin) && b.margin >= 0)
+    .sort((a, b) => a.from - b.from);
+}
+
+/*
+ * A band is { from, margin }: from a basis of `from` euros upwards, add
+ * `margin`, then the store's price ending. Below the first band, the first.
+ */
+export function storeBandPrice({ basis, bands, merchantFields }) {
+  if (!(basis > 0) || !bands?.length) return null;
+
+  const band = [...bands].reverse().find((b) => basis >= b.from) || bands[0];
+
+  return upToEnding(basis + band.margin, priceEnding(merchantFields));
+}
+
+/*
+ * What a pair of ours sells for in this store: its own margins when it set
+ * them in the portal, else the least the Firm Range allows.
+ *
+ * The basis is what the store pays for the pair with VAT, the Lojiq price the
+ * portal shows - the same basis autopricing picks its bands on.
+ */
+export function sellingPriceFor({ buyingPrice, vatType, merchantFields }) {
+  const bands = merchantFields?.[STORE_MARGINS];
+
+  if (!Array.isArray(bands) || !bands.length) return minimumSellingPrice({ buyingPrice, vatType, merchantFields });
+
+  const paid = Number(buyingPrice);
+  const divisor = vatDivisor(vatType, merchantFields);
+
+  if (!Number.isFinite(paid) || paid <= 0 || divisor === null) return null;
+
+  return storeBandPrice({ basis: Math.round(paid * divisor * 100) / 100, bands, merchantFields });
+}
+
 export function minimumSellingPrice({ buyingPrice: cost, vatType, merchantFields, round = true }) {
   const paid = Number(cost);
 

@@ -30,7 +30,7 @@ import { wantsNormalizedPhotos, normalizedPhotoUrls, isNormalizedPhoto } from ".
 import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSetting, readSellsWithoutStock } from "./storeState.js";
 import { expressOptionOn } from "./delivery.js";
 import { showsDeals, dealChanges, writeDealChanges } from "./bfDeals.js";
-import { nearestEnding, priceEnding, sortEuSizes } from "./storePricing.js";
+import { STORE_MARGINS, nearestEnding, priceEnding, readStoreMargins, sortEuSizes } from "./storePricing.js";
 import { marketPricesForPages, stockxTitle } from "./pagePrices.js";
 
 /*
@@ -262,6 +262,29 @@ export function onlyOurVariants(entries, stateRows) {
   }
 
   return kept;
+}
+
+/*
+ * The store's own margins from the Pricing tab, when it saved them there
+ * (lojiq_stock on). Empty - the Firm Range - when it did not, and also when
+ * Supabase cannot be read: a price on the agreement is never wrong, only less
+ * of the store's own choosing.
+ */
+export async function storeMarginsFor(merchantRecordId, { supabaseUrl, supabaseKey }) {
+  if (!merchantRecordId || !supabaseUrl || !supabaseKey) return [];
+
+  const url =
+    String(supabaseUrl).replace(/[/]+$/, "") + "/rest/v1/autoprice_settings" +
+    "?select=margin_bands&lojiq_stock=is.true" +
+    "&merchant_record_id=eq." + encodeURIComponent(merchantRecordId);
+
+  const response = await fetch(url, {
+    headers: { apikey: supabaseKey, Authorization: "Bearer " + supabaseKey }
+  }).catch(() => null);
+
+  const rows = response && response.ok ? await response.json().catch(() => []) : [];
+
+  return readStoreMargins(Array.isArray(rows) && rows[0] ? rows[0].margin_bands : []);
 }
 
 export async function customPricesFor(merchantRecordId, { supabaseUrl, supabaseKey }) {
@@ -872,9 +895,12 @@ export async function runConsignmentForMerchant({
     compares the same few codes on both sides, so nothing outside them can
     look like something to clear.
   */
-  only = null
+  only = null,
+  // For tests: the store's margins as given, instead of read from Supabase.
+  storeMargins = null
 }) {
-  const fields = merchant.fields || {};
+  const margins = storeMargins ?? await storeMarginsFor(merchant.recordId, { supabaseUrl, supabaseKey });
+  const fields = margins.length ? { ...(merchant.fields || {}), [STORE_MARGINS]: margins } : merchant.fields || {};
 
   if (only) {
     const inScope = (row) => only.has(normalizeSku(row.sku));

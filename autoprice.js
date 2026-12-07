@@ -28,7 +28,7 @@
  *      a few percent a day, so one seller dumping a single pair for a day
  *      does not drag the whole shelf down with it.
  */
-import { downToEnding, minimumSellingPrice, priceEnding, storeVatRate, upToEnding } from "./storePricing.js";
+import { downToEnding, minimumSellingPrice, priceEnding, storeBandPrice, storeVatRate, upToEnding } from "./storePricing.js";
 
 export const SETTINGS = {
   // How old a read may be before it stops counting, in hours.
@@ -129,12 +129,7 @@ export function startBands(merchantFields, { upTo = 1500 } = {}) {
 }
 
 export function ownBandPrice({ basis, bands, merchantFields }) {
-  if (!(basis > 0) || !bands?.length) return null;
-
-  // The last band that starts at or below the basis; below the first band, the first.
-  const band = [...bands].reverse().find((b) => basis >= b.from) || bands[0];
-
-  return upToEnding(basis + band.margin, priceEnding(merchantFields));
+  return storeBandPrice({ basis, bands, merchantFields });
 }
 
 // Merchants "Autoprice Sources" names a platform; a cost row names a feed.

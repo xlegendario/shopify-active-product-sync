@@ -4039,8 +4039,18 @@ async function autopriceAll({ onlyClientId = "", skus = "", apply = true } = {})
     await autopriceDb().insertNew("autoprice_settings", rows, "merchant_record_id").catch((error) => console.error("AUTOPRICE could not create margin rows:", error.message));
   }
 
+  /*
+    And a store with margins of its own from the Pricing tab: free
+    autopricing products, or margins saved for its Lojiq Stock. The portal
+    makes that row; nothing here ticks anything.
+  */
+  const withOwnMargins = new Set(
+    (await autopriceDb().select("autoprice_settings", "select=merchant_record_id&margin_bands=neq.[]").catch(() => []))
+      .map((r) => r.merchant_record_id)
+  );
+
   const merchants = active.filter((m) =>
-    (Boolean(m.fields["Price Sync?"]) || Boolean(m.fields["Autopricing?"])) &&
+    (Boolean(m.fields["Price Sync?"]) || Boolean(m.fields["Autopricing?"]) || withOwnMargins.has(m.recordId)) &&
     (!onlyClientId || m.fields["Client ID"] === onlyClientId)
   );
 

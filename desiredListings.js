@@ -16,7 +16,7 @@
  * step four, which is shared with the Airtable formulas that decide what we
  * pay on every order.
  */
-import { maximumBuyingPrice, minimumSellingPrice, passesMarginGate, storeVatRate } from "./storePricing.js";
+import { maximumBuyingPrice, passesMarginGate, sellingPriceFor, storeVatRate } from "./storePricing.js";
 import { normalizeSize as sizeKey } from "./sizes.js";
 
 const GRID = 2.5;
@@ -191,7 +191,7 @@ export function referenceSellingPrice({ pair, merchantFields, inventoryType = "a
 
   if (cost === null) return null;
 
-  const reference = minimumSellingPrice({ buyingPrice: cost.net, vatType: pair.vatType, merchantFields });
+  const reference = sellingPriceFor({ buyingPrice: cost.net, vatType: pair.vatType, merchantFields });
 
   return reference !== null && reference > num(selling) ? reference : null;
 }
@@ -362,7 +362,7 @@ export function buildDesiredListings({
           same everywhere else). Its normal price is the reference, so the
           shop can show the discount like any other deal.
         */
-        const normal = minimumSellingPrice({ buyingPrice: cost.net, vatType: pair.vatType, merchantFields });
+        const normal = sellingPriceFor({ buyingPrice: cost.net, vatType: pair.vatType, merchantFields });
         const shopSale = normal !== null && named < normal;
 
         listings.push({
@@ -378,7 +378,7 @@ export function buildDesiredListings({
         continue;
       }
 
-      const selling = minimumSellingPrice({
+      const selling = sellingPriceFor({
         buyingPrice: cost.net,
         vatType: pair.vatType,
         merchantFields
