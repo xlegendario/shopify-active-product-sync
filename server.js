@@ -12,6 +12,8 @@ import { describeStore, createDescriptionWriter } from "./productDescriptions.js
 import { photoSources } from "./storePhotos.js";
 import { fillModels, sortCollections } from "./storefrontOrder.js";
 import { runTrends, supabaseRest } from "./trends.js";
+import { barcodesOn, backfillStoreBarcodes, supabaseBarcodeDb } from "./barcodes.js";
+import { createStockxClient } from "./stockxSizes.js";
 
 const app = express();
 
@@ -4382,6 +4384,47 @@ async function trendsAll({ onlyClientId = "", apply = process.env.TRENDS_APPLY !
   return result;
 }
 
+/*
+ * Barcodes (EAN/GTIN) onto every variant that has none, for the stores in
+ * BARCODE_STORES (barcodes.js). Dry unless BARCODE_APPLY is true or the
+ * manual run says apply=true. Only empty barcodes are filled.
+ */
+const BARCODE_APPLY = String(process.env.BARCODE_APPLY || "").toLowerCase() === "true";
+const BARCODE_STOCKX_PER_RUN = Number(process.env.BARCODE_STOCKX_PER_RUN || 150);
+
+async function barcodesAll({ onlyClientId = "", apply = BARCODE_APPLY } = {}) {
+  const merchants = (await fetchActiveMerchants()).filter(
+    (m) => barcodesOn(m) && (!onlyClientId || m.fields["Client ID"] === onlyClientId || m.recordId === onlyClientId)
+  );
+
+  if (!merchants.length) return { skipped: "no active store in BARCODE_STORES" };
+
+  const db = supabaseBarcodeDb({ supabaseUrl: SUPABASE_URL, supabaseKey: SUPABASE_SERVICE_ROLE_KEY });
+  const stockx = createStockxClient();
+  const reports = [];
+
+  for (const merchant of merchants) {
+    try {
+      const report = await backfillStoreBarcodes({
+        graphql: async (query, variables) => (await shopifyGraphQL(merchant, query, variables)).data,
+        db,
+        stockx,
+        apply,
+        maxStockx: BARCODE_STOCKX_PER_RUN,
+        storeName: merchant.name
+      });
+
+      console.log("BARCODES " + JSON.stringify({ ...report, missingSample: undefined, failed: report.failed.slice(0, 10) }));
+      reports.push(report);
+    } catch (error) {
+      console.error("BARCODES FAILED", { merchant: merchant.name, error: error.message });
+      reports.push({ store: merchant.name, error: error.message });
+    }
+  }
+
+  return reports;
+}
+
 const JOBS = {
   consignment: {
     schedule: process.env.CRON_CONSIGNMENT || "*/30 * * * *",
@@ -4458,6 +4501,18 @@ const JOBS = {
     what: "sales scores from every store into storefront_scores; trending products to add for TRENDS_CLIENTS (Suggested, or added with Trend Auto Add?)",
     run: ({ client, apply } = {}) =>
       trendsAll({ onlyClientId: client || "", apply: apply === undefined ? process.env.TRENDS_APPLY !== "false" : String(apply) !== "false" })
+  },
+
+  barcodes: {
+    /*
+      Nightly, after the catalogue pass and before the storefront: pages
+      made during the day that still have empty barcodes get them, from
+      bol_barcodes, our cache, or StockX (capped per run).
+    */
+    schedule: process.env.CRON_BARCODES || "15 3 * * *",
+    what: "EAN/GTIN onto variants with an empty barcode (BARCODE_STORES)",
+    run: ({ client, apply } = {}) =>
+      barcodesAll({ onlyClientId: client || "", apply: apply === undefined ? BARCODE_APPLY : String(apply) === "true" })
   },
 
   products: {

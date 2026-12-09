@@ -29,6 +29,7 @@ import { createShopifyWriter, applyPlan, productImageUrl } from "./shopifyWriter
 import { wantsNormalizedPhotos, normalizedPhotoUrls, isNormalizedPhoto } from "./photoNormalize.js";
 import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSetting, readSellsWithoutStock } from "./storeState.js";
 import { expressOptionOn } from "./delivery.js";
+import { barcodeFinderFor } from "./barcodes.js";
 import { showsDeals, dealChanges, writeDealChanges } from "./bfDeals.js";
 import { STORE_MARGINS, nearestEnding, priceEnding, readStoreMargins, sortEuSizes } from "./storePricing.js";
 import { marketPricesForPages, stockxTitle } from "./pagePrices.js";
@@ -1234,7 +1235,21 @@ export async function runConsignmentForMerchant({
     };
   }
 
-  const writer = createShopifyWriter({ graphql, locationId, apply: true, expressOption: expressOptionOn(fields) });
+  /*
+    Barcodes for every size about to be created, for the stores in
+    BARCODE_STORES (barcodes.js). Stored codes first, StockX for a handful
+    at most; the nightly barcodes job fills whatever this misses.
+  */
+  const barcodeFor = await barcodeFinderFor({
+    merchant,
+    entries: [...plan.createProducts, ...plan.addSizes],
+    supabaseUrl,
+    supabaseKey,
+    stockx: createStockxClient(),
+    maxStockx: 10
+  });
+
+  const writer = createShopifyWriter({ graphql, locationId, apply: true, expressOption: expressOptionOn(fields), barcodeFor });
 
   /*
     A store that wants one look for every photograph gets them normalised

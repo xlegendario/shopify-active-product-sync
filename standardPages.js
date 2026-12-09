@@ -19,6 +19,7 @@ import { wantsNormalizedPhotos, normalizedPhotoUrls } from "./photoNormalize.js"
 import { mirrorPages } from "./consignmentRun.js";
 import { sortEuSizes } from "./storePricing.js";
 import { normalizeSize } from "./sizes.js";
+import { barcodeFinderFor } from "./barcodes.js";
 
 const SEARCH = "https://api.stockx.com/v2/catalog/search";
 
@@ -43,10 +44,25 @@ export async function createMissingPages({
   if (!skus.length) return result;
 
   const locationId = merchant["Shopify Location ID"];
-  const writer = createShopifyWriter({ graphql, locationId, apply, expressOption: true });
   const stockx = createStockxClient();
 
   const { ladders } = await ladderFor(skus, { stockx });
+
+  // Barcodes for the whole ladder, Express and Standard alike (barcodes.js).
+  const barcodeFor = await barcodeFinderFor({
+    merchant,
+    entries: skus.map((sku) => ({
+      sku,
+      sizes: [...(ladders.get(sku) || []), ...(listingsBySku.get(sku) || []).map((p) => p.size)]
+    })),
+    supabaseUrl,
+    supabaseKey,
+    stockx: apply ? stockx : null,
+    maxStockx: 10,
+    log
+  });
+
+  const writer = createShopifyWriter({ graphql, locationId, apply, expressOption: true, barcodeFor });
   const { photos } = await photosForSkus(skus, { sources: photoSources });
   const ref = { recordId: merchant["Record ID"], name: merchant["Store Name"] || "" };
   const normalize = wantsNormalizedPhotos(ref);

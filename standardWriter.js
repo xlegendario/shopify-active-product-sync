@@ -245,7 +245,7 @@ async function findPage(graphql, sku, productId = null) {
  *
  * listingsBySku: Map(sku -> [{ size, price }]) of the OPEN autoprice rows.
  */
-export async function writeStandardVariants({ graphql, skus, listingsBySku, apply = false, pageIds = new Map(), keep = new Set(), log = console }) {
+export async function writeStandardVariants({ graphql, skus, listingsBySku, apply = false, pageIds = new Map(), keep = new Set(), barcodeLookup = null, log = console }) {
   const tally = { pages: 0, missingPage: 0, optionAdded: 0, created: 0, updated: 0, removed: 0, failed: 0 };
   const problems = [];
   const missing = [];
@@ -292,6 +292,15 @@ export async function writeStandardVariants({ graphql, skus, listingsBySku, appl
       }
 
       if (plan.create.length) {
+        /*
+          Barcodes for exactly the sizes about to be made (barcodes.js), so a
+          run with nothing to create reads nothing. Never fatal.
+        */
+        const codes = barcodeLookup
+          ? await barcodeLookup(sku, plan.create.map((c) => c.size)).catch(() => null)
+          : null;
+        const barcodeFor = (size) => codes?.(size);
+
         await run(`standard aanmaken ${sku} (${plan.create.length})`, CREATE, {
           productId: page.id,
           variants: plan.create.map((c) => ({
@@ -302,7 +311,9 @@ export async function writeStandardVariants({ graphql, skus, listingsBySku, appl
             price: c.price,
             // Sourced after the sale: always orderable, no stock of anybody's.
             inventoryPolicy: "CONTINUE",
-            inventoryItem: { sku, tracked: false }
+            inventoryItem: { sku, tracked: false },
+            // The same box as the Express size, so the same code (barcodes.js).
+            ...(barcodeFor(c.size) ? { barcode: barcodeFor(c.size) } : {})
           }))
         }, "productVariantsBulkCreate");
 

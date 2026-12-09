@@ -131,6 +131,18 @@ services:
       - key: TRENDS_DISCORD_WEBHOOK
         sync: false
 
+      # Barcodes (EAN/GTIN) per maat voor Google Merchant Center: bij het
+      # aanmaken van varianten en elke nacht voor lege barcodes (barcodes.js).
+      # Winkels op Record ID of Client ID uit Merchants; UNION Amsterdam eerst.
+      - key: BARCODE_STORES
+        value: recYJgfQMAAXkrY4Q
+      - key: CRON_BARCODES
+        value: '15 3 * * *'
+      # Schrijven aan/uit voor de nachtelijke backfill. Uit = droog: telt en
+      # logt, schrijft niets. In het dashboard.
+      - key: BARCODE_APPLY
+        sync: false
+
       # Secrets: in het Render dashboard invullen, niet hier.
       #
       # WEBHOOK_SECRET is een willekeurige waarde die jij verzint. Hij komt

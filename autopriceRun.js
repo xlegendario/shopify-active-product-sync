@@ -13,6 +13,7 @@ import { refreshMarketPrices, readDewuFee, supabase } from "./marketPrices.js";
 import { expressOptionOn } from "./delivery.js";
 import { writeStandardVariants } from "./standardWriter.js";
 import { createMissingPages } from "./standardPages.js";
+import { barcodeLookupFor } from "./barcodes.js";
 
 /*
  * Products a store may put on autopricing without the subscription
@@ -210,7 +211,12 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
       ).catch(() => [])).map((r) => String(r.shopify_variant_id || "").replace(/\D/g, "")).filter(Boolean)
     );
 
-    shopify = await writeStandardVariants({ graphql, skus: standardSkus, listingsBySku, apply, keep, log });
+    // Stored barcodes only; StockX is the nightly barcodes job's (barcodes.js).
+    const barcodeLookup = barcodeLookupFor({
+      merchant, supabaseUrl: env.SUPABASE_URL, supabaseKey: env.SUPABASE_SERVICE_ROLE_KEY, log
+    });
+
+    shopify = await writeStandardVariants({ graphql, skus: standardSkus, listingsBySku, apply, keep, barcodeLookup, log });
 
     /*
       A pair the store chose that has no page yet - nobody ever held it, so
@@ -241,7 +247,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
       }
       const second = apply && madeNow.length
         ? await writeStandardVariants({
-          graphql, skus: madeNow.map((p) => p.sku), listingsBySku, apply, keep, log,
+          graphql, skus: madeNow.map((p) => p.sku), listingsBySku, apply, keep, barcodeLookup, log,
           pageIds: new Map(madeNow.map((p) => [p.sku, p.productId]))
         })
         : null;

@@ -308,7 +308,16 @@ export async function readCurrentListings(graphql, skus) {
   return rows;
 }
 
-export function createShopifyWriter({ graphql, locationId, apply = false, expressOption = false }) {
+export function createShopifyWriter({ graphql, locationId, apply = false, expressOption = false, barcodeFor = null }) {
+  /*
+    barcodeFor(sku, size) -> EAN or undefined, for stores in BARCODE_STORES
+    (barcodes.js). Looked up before the writer is made: this decides nothing.
+  */
+  const barcodeOf = (sku, size) => {
+    const code = barcodeFor ? barcodeFor(sku, size) : null;
+    return code ? { barcode: code } : {};
+  };
+
   /*
     Stores with "Express Option?" get every size twice (delivery.js). What
     this writer creates for them is always the Express side; Standard is
@@ -502,6 +511,7 @@ export function createShopifyWriter({ graphql, locationId, apply = false, expres
         */
         price: String(held ? held.price : entry.openPrices?.get(String(size)) ?? lowestFilledPrice),
         inventoryItem: { sku: entry.sku, tracked: true },
+        ...barcodeOf(entry.sku, size),
         /*
           Sold out has to mean sold out. Most of these shops let a customer
           buy what is not in stock, which is fine for their own goods and
@@ -643,6 +653,7 @@ export function createShopifyWriter({ graphql, locationId, apply = false, expres
             ...(deliveryOption ? [expressValue(deliveryOption.name)] : [])
           ],
           inventoryItem: { sku: entry.sku, tracked: true },
+          ...barcodeOf(entry.sku, size),
           inventoryPolicy: "DENY",
           ...(theirs ? { inventoryQuantities: [{ locationId: theirs, availableQuantity: 0 }] } : {})
         }))
