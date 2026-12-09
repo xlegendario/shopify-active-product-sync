@@ -7,6 +7,7 @@ import { runConsignmentForAll, runChosenNow, backfillPhotosForAll } from "./cons
 import { normalizeSize } from "./sizes.js";
 import { autopriceMerchant } from "./autopriceRun.js";
 import { startBands } from "./autoprice.js";
+import { previewMerchant } from "./autopricePreview.js";
 import { storeProPrices, storeGoatPrices, supabase as marketDb, refreshMarketPrices, readDewuFee } from "./marketPrices.js";
 import { describeStore, createDescriptionWriter } from "./productDescriptions.js";
 import { photoSources } from "./storePhotos.js";
@@ -4009,6 +4010,8 @@ async function refreshWoovinCandidatePrices() {
   return refreshMarketPrices(skus, { db, dewuFee, log: console });
 }
 
+const onlySkusGiven = (skus) => String(skus || "").split(",").some((s) => s.trim());
+
 async function autopriceAll({ onlyClientId = "", skus = "", apply = true } = {}) {
   /*
     The switch is Price Sync? in Merchants: a store where we set the prices
@@ -4075,6 +4078,22 @@ async function autopriceAll({ onlyClientId = "", skus = "", apply = true } = {})
       // For pages built for pairs nobody holds yet (standardPages.js).
       photoSources: photoSources(active.map((x) => ({ name: x.name, storeUrl: x.shopifyDomain, token: x.shopifyToken })))
     }));
+  }
+
+  /*
+    The preview for stores on the free autopricing: their whole catalogue
+    priced for the portal, nothing to Shopify (autopricePreview.js). Skipped
+    when the run is narrowed to a few style codes.
+  */
+  if (!onlySkusGiven(skus)) {
+    for (const m of active.filter((x) => !onlyClientId || x.fields["Client ID"] === onlyClientId)) {
+      try {
+        const preview = await previewMerchant({ db: autopriceDb(), merchant: { ...m.fields, "Record ID": m.recordId } });
+        if (preview) results.push({ preview });
+      } catch (error) {
+        console.error("AUTOPRICE PREVIEW failed for " + m.name + ":", error.message);
+      }
+    }
   }
 
   /*
