@@ -15,7 +15,7 @@
  * when it has Autopricing? on. A size the market has no fresh cost for
  * gets no price here, and falls back to the lowest of ours as before.
  */
-import { priceSize, readOwnBands, allowedSources } from "./autoprice.js";
+import { priceSize, readOwnBands, allowedSources, outlierKeys } from "./autoprice.js";
 import { refreshMarketPrices, readDewuFee, supabase } from "./marketPrices.js";
 import { normalizeSize as sizeKey } from "./sizes.js";
 import { STORE_MARGINS } from "./storePricing.js";
@@ -67,8 +67,10 @@ export async function marketPricesForPages({
     observations.get(key)[r.source] = { cost: Number(r.cost), observedAt: r.observed_at };
   }
 
+  const outliers = outlierKeys(observations, { sources: allowedSources(merchantFields) });
+
   for (const [key, seen] of observations) {
-    const decided = priceSize({ observations: seen, merchantFields, ownBands: ownBands.length ? ownBands : null });
+    const decided = priceSize({ observations: seen, merchantFields, ownBands: ownBands.length ? ownBands : null, outlier: outliers.has(key) });
     if (decided.status !== "open" || !(decided.price > 0)) continue;
 
     const [sku, size] = key.split("|");

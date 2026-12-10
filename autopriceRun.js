@@ -7,7 +7,7 @@
  * the open prices written to Shopify as "<size> / Standard" variants
  * (standardWriter.js); for any other store nothing goes to Shopify.
  */
-import { allowedSources, priceSize, readOwnBands } from "./autoprice.js";
+import { allowedSources, outlierKeys, priceSize, readOwnBands } from "./autoprice.js";
 import { writeLivePrices } from "./livePriceWriter.js";
 import { refreshMarketPrices, readDewuFee, supabase } from "./marketPrices.js";
 import { expressOptionOn } from "./delivery.js";
@@ -142,6 +142,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
   const now = new Date();
   const rows = [];
   const tally = { open: 0, closed: 0, bySource: {} };
+  const outliers = outlierKeys(observations, { now, sources: allowedSources(merchant) });
 
   for (const key of new Set([...observations.keys(), ...previous.keys()])) {
     const [sku, size] = key.split("|");
@@ -153,7 +154,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     const inTest = own && subscribed && !liveSkus.has(sku);
     const d = priceSize({
       observations: observations.get(key) || {}, previous: inTest ? null : previous.get(key) || null,
-      merchantFields: merchant, ownBands: own ? ownBands : null, now
+      merchantFields: merchant, ownBands: own ? ownBands : null, outlier: outliers.has(key), now
     });
 
     tally[d.status] += 1;

@@ -305,3 +305,30 @@ test("start margins come from the store's Lojiq margins", () => {
 
   assert.deepEqual(startBands({}), []);
 });
+
+test("outliers: a lone fake ask far above the product closes, a dear size two platforms agree on stays", async () => {
+  const { outlierKeys, priceSize } = await import("./autoprice.js");
+  const at = new Date("2026-12-10T12:00:00Z");
+  const fresh = "2026-12-10T08:00:00Z";
+  const obs = new Map([
+    ["JQ9231|40", { stockx_pro: { cost: 255, observedAt: fresh } }],
+    ["JQ9231|41", { stockx_pro: { cost: 255, observedAt: fresh } }],
+    ["JQ9231|42", { goat: { cost: 279, observedAt: fresh } }],
+    ["JQ9231|43", { stockx_pro: { cost: 227, observedAt: fresh } }],
+    ["JQ9231|46 2/3", { stockx_pro: { cost: 551, observedAt: fresh }, goat: { cost: 640, observedAt: fresh } }],
+    ["JQ9231|47 1/3", { goat: { cost: 1415, observedAt: fresh } }]
+  ]);
+  const out = outlierKeys(obs, { now: at });
+  assert.deepEqual([...out], ["JQ9231|47 1/3"]);
+  const d = priceSize({ observations: obs.get("JQ9231|47 1/3"), merchantFields: {}, ownBands: [{ from: 0, margin: 50 }], outlier: true, now: at });
+  assert.equal(d.status, "closed");
+  assert.equal(d.price, null);
+});
+
+test("outliers: too few sizes to compare, nothing is closed", async () => {
+  const { outlierKeys } = await import("./autoprice.js");
+  const at = new Date("2026-12-10T12:00:00Z");
+  const fresh = "2026-12-10T08:00:00Z";
+  const obs = new Map([["A|40", { goat: { cost: 100, observedAt: fresh } }], ["A|41", { goat: { cost: 900, observedAt: fresh } }]]);
+  assert.equal(outlierKeys(obs, { now: at }).size, 0);
+});

@@ -20,7 +20,7 @@
  * (discoverNew): a search and one price read on the shared StockX key per
  * style code, once, and from then on Pro prices it. Until then it shows as "not priced yet".
  */
-import { priceSize, readOwnBands } from "./autoprice.js";
+import { allowedSources, outlierKeys, priceSize, readOwnBands } from "./autoprice.js";
 import { refreshMarketPrices } from "./marketPrices.js";
 
 // How many unknown style codes one run looks up per store.
@@ -43,13 +43,14 @@ export function freeAutopricing(fields = {}) {
 export function previewRows({ merchantId, skus, observations, merchantFields, ownBands, now = new Date() }) {
   const wanted = new Set(skus);
   const rows = [];
+  const outliers = outlierKeys(observations, { now, sources: allowedSources(merchantFields) });
 
   for (const [key, seen] of observations) {
     const [sku, size] = key.split("|");
     if (!wanted.has(sku)) continue;
 
     // No previous price: nothing is in the shop from us, so no slow steps either.
-    const d = priceSize({ observations: seen, previous: null, merchantFields, ownBands, now });
+    const d = priceSize({ observations: seen, previous: null, merchantFields, ownBands, outlier: outliers.has(key), now });
 
     rows.push({
       merchant_record_id: merchantId, sku, size, status: d.status, source: d.source, cost: d.cost, basis: d.basis,

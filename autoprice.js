@@ -44,6 +44,17 @@ export const SETTINGS = {
   // How far a price may come down per day, as a share of the shown price.
   dropPerDay: 0.05,
   /*
+    A size whose cheapest cost is more than this many times the product's
+    median, and that no second platform confirms, is closed: one seller
+    asking 1.415 for a shoe that costs 255 in every other size (JQ9231
+    47 1/3 on GOAT, 10-12-2026; 314 such sizes at UNION on 02-12).
+  */
+  outlierFactor: 2,
+  // A second platform confirms a cost when it is at most this much dearer.
+  outlierConfirm: 1.25,
+  // Fewer priced sizes than this and there is no median worth comparing to.
+  outlierMinSizes: 4,
+  /*
     How each source's cost is taxed, and so how it is priced.
 
     CHANGED - everything used to be priced as margin goods. StockX's cost,
@@ -257,6 +268,51 @@ export function usableCosts(observations, { now = new Date(), settings = SETTING
 }
 
 /*
+ * The sizes to close as fake asks, as "sku|size" keys of observations (a Map
+ * of "sku|size" -> observations, as every caller already keeps them).
+ *
+ * Per product, every size's cheapest usable cost (StockX with VAT, so the
+ * platforms compare) against the median of all its sizes. Far above it and
+ * only one platform that cheap: an outlier. Two platforms near the same
+ * price is the market really being that dear for the size, and it stays.
+ */
+export function outlierKeys(observations, { now = new Date(), settings = SETTINGS, sources = null } = {}) {
+  const VAT = { stockx: 1.21, goat: 1, dewu: 1 };
+  const bySku = new Map();
+
+  for (const [key, seen] of observations) {
+    const costs = usableCosts(seen, { now, settings, sources })
+      .map((c) => ({ platform: PLATFORM[c.source], cost: c.cost * VAT[PLATFORM[c.source]] }))
+      .sort((a, b) => a.cost - b.cost);
+    if (!costs.length) continue;
+
+    const sku = key.slice(0, key.lastIndexOf("|"));
+    if (!bySku.has(sku)) bySku.set(sku, []);
+    bySku.get(sku).push({ key, costs });
+  }
+
+  const out = new Set();
+
+  for (const sizes of bySku.values()) {
+    if (sizes.length < settings.outlierMinSizes) continue;
+
+    const cheapest = sizes.map((s) => s.costs[0].cost).sort((a, b) => a - b);
+    const mid = Math.floor(cheapest.length / 2);
+    const median = cheapest.length % 2 ? cheapest[mid] : (cheapest[mid - 1] + cheapest[mid]) / 2;
+
+    for (const { key, costs } of sizes) {
+      const low = costs[0].cost;
+      if (low <= settings.outlierFactor * median) continue;
+
+      const near = new Set(costs.filter((c) => c.cost <= low * settings.outlierConfirm).map((c) => c.platform));
+      if (near.size < 2) out.add(key);
+    }
+  }
+
+  return out;
+}
+
+/*
  * The decision for one size.
  *
  * previous: what was decided last time ({ price, status, pricedAt }) or null.
@@ -266,12 +322,17 @@ export function usableCosts(observations, { now = new Date(), settings = SETTING
  *
  * Returns { status, source, cost, targetPrice, price, pricedAt, reason }.
  */
-export function priceSize({ observations, previous = null, merchantFields, ownBands = null, now = new Date(), settings = SETTINGS }) {
+export function priceSize({ observations, previous = null, merchantFields, ownBands = null, outlier = false, now = new Date(), settings = SETTINGS }) {
   const costs = usableCosts(observations, { now, settings, sources: allowedSources(merchantFields) });
   const markup = dewuMarkup(merchantFields);
 
   if (!costs.length) {
     return { status: "closed", source: null, cost: null, basis: null, targetPrice: null, price: null, pricedAt: null, reason: "no fresh cost" };
+  }
+
+  // A fake ask (outlierKeys): no price rather than one nobody should pay.
+  if (outlier) {
+    return { status: "closed", source: costs[0].source, cost: costs[0].cost, basis: null, targetPrice: null, price: null, pricedAt: null, reason: "far above the other sizes" };
   }
 
   /*
