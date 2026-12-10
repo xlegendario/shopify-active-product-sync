@@ -47,9 +47,11 @@ export const SETTINGS = {
     A size whose cheapest cost is more than this many times the product's
     median, and that no second platform confirms, is closed: one seller
     asking 1.415 for a shoe that costs 255 in every other size (JQ9231
-    47 1/3 on GOAT, 10-12-2026; 314 such sizes at UNION on 02-12).
+    47 1/3 on GOAT, 10-12-2026; 314 such sizes at UNION on 02-12). At 2x
+    Mentastore lost 1.905 sizes, many of them only dear edge sizes; 3x
+    closes 905, the absurd asks among them.
   */
-  outlierFactor: 2,
+  outlierFactor: 3,
   // A second platform confirms a cost when it is at most this much dearer.
   outlierConfirm: 1.25,
   // Fewer priced sizes than this and there is no median worth comparing to.
