@@ -14,12 +14,17 @@
  * owns (what the store added from us, what it put live): their rows carry
  * the price history the live writer smooths from.
  *
- * Market prices are only read, never fetched: most style codes already have
- * fresh prices from other stores, and fetching whole catalogues for every
- * free store would spend the shared StockX key and the GOAT reads. A style
- * code without them shows as "not priced yet".
+ * Market prices are only read here, not refreshed: the StockX Pro reader on
+ * the VPS keeps every style code we know fresh. What a store carries that we
+ * have never looked up is looked up a few hundred at a time per run
+ * (discoverNew): a search and one price read on the shared StockX key per
+ * style code, once, and from then on Pro prices it. Until then it shows as "not priced yet".
  */
 import { priceSize, readOwnBands } from "./autoprice.js";
+import { refreshMarketPrices } from "./marketPrices.js";
+
+// How many unknown style codes one run looks up per store.
+const DISCOVER_PER_RUN = Number(process.env.AUTOPRICE_PREVIEW_DISCOVER || 300);
 
 const clean = (sku) => String(sku || "").trim().toUpperCase().replace(/\s+/g, "-");
 
@@ -56,7 +61,29 @@ export function previewRows({ merchantId, skus, observations, merchantFields, ow
   return rows;
 }
 
-export async function previewMerchant({ db, merchant, log = console }) {
+/*
+ * The style codes in skus that market_products does not know, up to limit,
+ * looked up (refreshMarketPrices finds them on each platform and reads a
+ * first price). Returns how many were looked up.
+ */
+export async function discoverNew({ db, skus, limit = DISCOVER_PER_RUN, refresh = refreshMarketPrices, log = console }) {
+  if (!(limit > 0)) return 0;
+
+  const known = new Set();
+  for (let i = 0; i < skus.length; i += 100) {
+    const list = "(" + skus.slice(i, i + 100).map((s) => `"${s.replace(/"/g, "")}"`).join(",") + ")";
+    for (const r of await db.select("market_products", "select=sku&order=sku&sku=in." + list)) known.add(clean(r.sku));
+  }
+
+  const unknown = skus.filter((sku) => !known.has(sku)).slice(0, limit);
+  if (!unknown.length) return 0;
+
+  // No Dewu reads and no GOAT calls: the store's own preview does not need them to start.
+  await refresh(unknown, { db, retailedKey: "", skipDewu: true, log });
+  return unknown.length;
+}
+
+export async function previewMerchant({ db, merchant, discoverLimit = DISCOVER_PER_RUN, log = console }) {
   const merchantId = merchant["Record ID"];
   const forStore = "merchant_record_id=eq." + encodeURIComponent(merchantId);
 
@@ -90,12 +117,16 @@ export async function previewMerchant({ db, merchant, log = console }) {
   }
 
   const rows = previewRows({ merchantId, skus, observations, merchantFields: merchant, ownBands });
+  const discovered = await discoverNew({ db, skus, limit: discoverLimit, log }).catch((error) => {
+    log.log("AUTOPRICE PREVIEW lookup failed for " + merchant["Client ID"] + ": " + error.message);
+    return 0;
+  });
 
   await db.upsert("autoprice_listings", rows, "merchant_record_id,sku,size");
 
   const summary = {
     merchant: merchant["Client ID"], skus: skus.length, sizes: rows.length,
-    open: rows.filter((r) => r.status === "open").length
+    open: rows.filter((r) => r.status === "open").length, looked_up: discovered
   };
 
   log.log("AUTOPRICE PREVIEW " + JSON.stringify(summary));

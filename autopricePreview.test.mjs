@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { freeAutopricing, previewRows } from "./autopricePreview.js";
+import { discoverNew, freeAutopricing, previewRows } from "./autopricePreview.js";
 
 const NOW = new Date("2026-12-09T12:00:00Z");
 const hoursAgo = (h) => new Date(NOW - h * 3600000).toISOString();
@@ -32,4 +32,13 @@ test("preview rows: own margins, only the style codes asked for, no price histor
   assert.equal(rows[0].status, "open");
   assert.ok(rows[0].basis > 0);
   assert.ok(rows[0].price >= rows[0].basis + 50);
+});
+
+test("only unknown style codes are looked up, at most the limit", async () => {
+  const db = { select: async () => [{ sku: "aa1" }] };
+  let asked = null;
+  const n = await discoverNew({ db, skus: ["AA1", "BB2", "CC3", "DD4"], limit: 2, refresh: async (skus) => { asked = skus; } });
+  assert.equal(n, 2);
+  assert.deepEqual(asked, ["BB2", "CC3"]);
+  assert.equal(await discoverNew({ db, skus: ["AA1"], refresh: async () => { throw new Error("not called"); } }), 0);
 });
