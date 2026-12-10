@@ -72,7 +72,7 @@ export async function discoverNew({ db, skus, limit = DISCOVER_PER_RUN, refresh 
   const known = new Set();
   for (let i = 0; i < skus.length; i += 100) {
     const list = "(" + skus.slice(i, i + 100).map((s) => `"${s.replace(/"/g, "")}"`).join(",") + ")";
-    for (const r of await db.select("market_products", "select=sku&order=sku&sku=in." + list)) known.add(clean(r.sku));
+    for (const r of await db.select("market_products", "select=sku&order=sku&sku=in." + encodeURIComponent(list))) known.add(clean(r.sku));
   }
 
   const unknown = skus.filter((sku) => !known.has(sku)).slice(0, limit);
@@ -109,7 +109,7 @@ export async function previewMerchant({ db, merchant, discoverLimit = DISCOVER_P
     const list = "(" + skus.slice(i, i + 100).map((s) => `"${s.replace(/"/g, "")}"`).join(",") + ")";
 
     // Ordered, or the Range pages can skip and repeat rows (see autopriceRun.js).
-    for (const r of await db.select("market_prices", "select=sku,size,source,cost,observed_at&order=sku,size,source&sku=in." + list)) {
+    for (const r of await db.select("market_prices", "select=sku,size,source,cost,observed_at&order=sku,size,source&sku=in." + encodeURIComponent(list))) {
       const key = r.sku + "|" + r.size;
       if (!observations.has(key)) observations.set(key, {});
       observations.get(key)[r.source] = { cost: Number(r.cost), observedAt: r.observed_at };
