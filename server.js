@@ -4303,7 +4303,7 @@ async function describeAll({ onlyClientId = "", apply = DESCRIPTION_APPLY } = {}
  */
 const STOREFRONT_COLLECTIONS =
   process.env.STOREFRONT_COLLECTIONS ||
-  "adidas,nike,jordan,nike-jordan,new-balance,asics,maison-mihara-yasuhiro,fear-of-god,ugg,salomon,shoes,clothing";
+  "adidas,nike,jordan,nike-jordan,new-balance,asics,maison-mihara-yasuhiro,fear-of-god,ugg,salomon,shoes,clothing,air-max";
 
 async function storefrontScores() {
   const scores = new Map();
