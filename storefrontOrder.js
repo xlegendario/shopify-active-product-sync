@@ -9,9 +9,9 @@
  *    longlist was built with.
  *  - a new page lands at the bottom of every hand-sorted collection, however
  *    well it sells. planOrder puts each collection back in order: live pages
- *    first, full sets first, children's sizes last, then by sales score
- *    (storefront_scores), with stock that ships in 48 hours first among
- *    equals.
+ *    first, full sets first, children's sizes last, then what the store
+ *    itself sold (units, last 90 days), then stock that ships in 48 hours,
+ *    then what sells at the other stores (storefront_scores).
  *
  * Nothing is ever unpublished or removed here: what is on the shelf is the
  * store's choice. Collections sorted by hand on purpose (Bestsellers) are
@@ -170,9 +170,10 @@ const FULL_SET = /full set/i;
  *
  * products: [{ id, title, status, sku, express }] - express: a size that
  *           ships in 48 hours can be bought
- * scores:   Map(SKU -> sales score)
+ * scores:   Map(SKU -> sales score at the other stores)
+ * sold:     Map(product id -> units this store sold)
  */
-export function planOrder(products, scores) {
+export function planOrder(products, scores, sold = new Map()) {
   const rows = products.map((p) => ({
     id: p.id,
     live: p.status === "ACTIVE",
@@ -180,12 +181,13 @@ export function planOrder(products, scores) {
     kids: KIDS.test(p.title || ""),
     express: Boolean(p.express),
     score: Number(scores.get(String(p.sku || "").trim().toUpperCase()) || 0),
+    sold: Number(sold.get(p.id) || 0),
     title: p.title || ""
   }));
 
   rows.sort((a, b) =>
     (b.live - a.live) || (b.set - a.set) || (a.kids - b.kids) ||
-    (b.score - a.score) || (b.express - a.express) || a.title.localeCompare(b.title));
+    (b.sold - a.sold) || (b.express - a.express) || (b.score - a.score) || a.title.localeCompare(b.title));
 
   return rows.map((r) => r.id);
 }
@@ -271,8 +273,38 @@ export async function fillModels({ graphql, apply = false }) {
   return { missing: missing.length, set: known.length, unknown: plan.filter((p) => !p.model).map((p) => p.title) };
 }
 
+const ORDERS_PAGE = `
+  query storefrontSold($after: String, $q: String!) {
+    orders(first: 100, after: $after, query: $q) {
+      pageInfo { hasNextPage endCursor }
+      nodes { cancelledAt lineItems(first: 50) { nodes { quantity product { id } } } }
+    }
+  }
+`;
+
+/* Units the store sold per product page, last `days` days, cancelled orders left out. */
+export async function soldUnits({ graphql, days = 90, now = new Date() }) {
+  const since = new Date(now.getTime() - days * 86400000).toISOString().slice(0, 10);
+  const sold = new Map();
+  let after = null;
+
+  do {
+    const data = await graphql(ORDERS_PAGE, { after, q: `created_at:>=${since}` });
+    const page = data.orders;
+    for (const o of page.nodes) {
+      if (o.cancelledAt) continue;
+      for (const li of o.lineItems.nodes) {
+        if (li.product?.id) sold.set(li.product.id, (sold.get(li.product.id) || 0) + (li.quantity || 0));
+      }
+    }
+    after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+  } while (after);
+
+  return sold;
+}
+
 /* Every listed collection back in order. A collection already in order is left alone. */
-export async function sortCollections({ graphql, handles, scores, apply = false }) {
+export async function sortCollections({ graphql, handles, scores, sold = new Map(), apply = false }) {
   const report = [];
 
   for (const handle of handles) {
@@ -298,7 +330,7 @@ export async function sortCollections({ graphql, handles, scores, apply = false 
       after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
     } while (after);
 
-    const order = planOrder(products, scores);
+    const order = planOrder(products, scores, sold);
     const current = products.map((p) => p.id);
     const moved = order.filter((id, i) => current[i] !== id).length;
 

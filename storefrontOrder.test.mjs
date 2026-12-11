@@ -24,16 +24,18 @@ test("every Travis Scott pair is Travis Scott, whatever the silhouette", () => {
   assert.equal(modelFor("Nike Air Max 1 Travis Scott Cactus Jack Baroque Brown"), "Travis Scott");
 });
 
-test("planOrder: live, full sets, then score; children last; 48h breaks a tie", () => {
-  const scores = new Map([["A", 50], ["B", 80], ["C", 50], ["K", 99]]);
+test("planOrder: live, full sets, own sales, then 48h, then other stores; children last", () => {
+  const scores = new Map([["A", 50], ["B", 80], ["C", 50], ["E", 10], ["K", 99]]);
+  const sold = new Map([["e", 3]]);
   const order = planOrder([
     { id: "a", title: "Shoe A", status: "ACTIVE", sku: "A", express: false },
     { id: "b", title: "Shoe B", status: "ACTIVE", sku: "b", express: false },
     { id: "c", title: "Shoe C", status: "ACTIVE", sku: "C", express: true },
+    { id: "e", title: "Shoe E", status: "ACTIVE", sku: "E", express: false },
     { id: "k", title: "Shoe K (GS)", status: "ACTIVE", sku: "K", express: true },
     { id: "d", title: "Shoe D", status: "DRAFT", sku: "B", express: true },
     { id: "s", title: "Essentials - Full Set", status: "ACTIVE", sku: "S", express: false }
-  ], scores);
+  ], scores, sold);
 
-  assert.deepEqual(order, ["s", "b", "c", "a", "k", "d"]);
+  assert.deepEqual(order, ["s", "e", "c", "b", "a", "k", "d"]);
 });

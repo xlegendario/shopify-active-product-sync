@@ -11,7 +11,7 @@ import { previewMerchant } from "./autopricePreview.js";
 import { storeProPrices, storeGoatPrices, supabase as marketDb, refreshMarketPrices, readDewuFee } from "./marketPrices.js";
 import { describeStore, createDescriptionWriter } from "./productDescriptions.js";
 import { photoSources } from "./storePhotos.js";
-import { fillModels, sortCollections } from "./storefrontOrder.js";
+import { fillModels, sortCollections, soldUnits } from "./storefrontOrder.js";
 import { runTrends, supabaseRest } from "./trends.js";
 import { barcodesOn, backfillStoreBarcodes, supabaseBarcodeDb } from "./barcodes.js";
 import { createStockxClient } from "./stockxSizes.js";
@@ -4334,7 +4334,12 @@ async function storefrontAll({ onlyClientId = "", apply = process.env.STOREFRONT
   for (const merchant of merchants) {
     const graphql = async (query, variables) => (await shopifyGraphQL(merchant, query, variables)).data;
     const models = await fillModels({ graphql, apply });
-    const order = await sortCollections({ graphql, handles, scores, apply });
+    // Own sales first; a store whose app cannot read orders still gets sorted.
+    const sold = await soldUnits({ graphql }).catch((e) => {
+      console.log(`STOREFRONT ${merchant.name}: no own sales (${e.message})`);
+      return new Map();
+    });
+    const order = await sortCollections({ graphql, handles, scores, sold, apply });
 
     console.log(
       `STOREFRONT ${merchant.name}: ${models.set} models set, ${models.unknown.length} unknown` +
