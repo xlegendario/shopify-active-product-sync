@@ -24,7 +24,7 @@ test("every Travis Scott pair is Travis Scott, whatever the silhouette", () => {
   assert.equal(modelFor("Nike Air Max 1 Travis Scott Cactus Jack Baroque Brown"), "Travis Scott");
 });
 
-test("planOrder: live, full sets, own sales, then 48h, then other stores; children last", () => {
+test("planOrder: live, full sets, own sales, then other stores with 48h counting 25% extra; children last", () => {
   const scores = new Map([["A", 50], ["B", 80], ["C", 50], ["E", 10], ["K", 99]]);
   const sold = new Map([["e", 3]]);
   const order = planOrder([
@@ -37,5 +37,15 @@ test("planOrder: live, full sets, own sales, then 48h, then other stores; childr
     { id: "s", title: "Essentials - Full Set", status: "ACTIVE", sku: "S", express: false }
   ], scores, sold);
 
-  assert.deepEqual(order, ["s", "e", "c", "b", "a", "k", "d"]);
+  // b (80) beats c (50 + 25% = 62.5); c beats a (50) on the 48h boost
+  assert.deepEqual(order, ["s", "e", "b", "c", "a", "k", "d"]);
+});
+
+test("planOrder: 48h wins from a pair about as popular", () => {
+  const scores = new Map([["X", 70], ["Y", 60]]);
+  const order = planOrder([
+    { id: "x", title: "X", status: "ACTIVE", sku: "X", express: false },
+    { id: "y", title: "Y", status: "ACTIVE", sku: "Y", express: true }
+  ], scores);
+  assert.deepEqual(order, ["y", "x"]);
 });

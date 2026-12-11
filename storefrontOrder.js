@@ -10,8 +10,9 @@
  *  - a new page lands at the bottom of every hand-sorted collection, however
  *    well it sells. planOrder puts each collection back in order: live pages
  *    first, full sets first, children's sizes last, then what the store
- *    itself sold (units, last 90 days), then stock that ships in 48 hours,
- *    then what sells at the other stores (storefront_scores).
+ *    itself sold (units, last 90 days), then what sells at the other stores
+ *    (storefront_scores), where stock that ships in 48 hours counts 25%
+ *    extra: it wins from a pair about as popular, never from a real hit.
  *
  * Nothing is ever unpublished or removed here: what is on the shelf is the
  * store's choice. Collections sorted by hand on purpose (Bestsellers) are
@@ -162,6 +163,8 @@ export function modelFor(title) {
   return "";
 }
 
+const EXPRESS_BOOST = 1.25;
+
 const KIDS = /\((GS|PS|TD|Kids|Infants?|Toddler|Baby)\)|\b(GS|PS|TD)\b/i;
 const FULL_SET = /full set/i;
 
@@ -185,9 +188,11 @@ export function planOrder(products, scores, sold = new Map()) {
     title: p.title || ""
   }));
 
+  const rank = (r) => r.score * (r.express ? EXPRESS_BOOST : 1);
+
   rows.sort((a, b) =>
     (b.live - a.live) || (b.set - a.set) || (a.kids - b.kids) ||
-    (b.sold - a.sold) || (b.express - a.express) || (b.score - a.score) || a.title.localeCompare(b.title));
+    (b.sold - a.sold) || (rank(b) - rank(a)) || (b.express - a.express) || a.title.localeCompare(b.title));
 
   return rows.map((r) => r.id);
 }
