@@ -181,7 +181,10 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     stock and belongs to the consignment run.
   */
   const live = own && liveSkus.size && !express
-    ? await writeLivePrices({ db, graphql, merchantId, liveSkus, rows, apply, log })
+    ? await writeLivePrices({
+        db, graphql, merchantId, liveSkus, rows, apply, log,
+        ownLocationId: String(merchant["Shopify Own Stock Location ID"] || "").trim()
+      })
     : null;
 
   let shopify = null;

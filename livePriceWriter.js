@@ -12,7 +12,12 @@
  *   - a size on "Keep my price" (price_mode own), set in the portal: the
  *     store keeps that price, live product or not;
  *   - a closed size (no fresh cost): its price stays as it was;
- *   - a size whose shop price already is the autopricing price.
+ *   - a size whose shop price already is the autopricing price;
+ *   - a size the store holds itself, on its own stock location ("Shopify
+ *     Own Stock Location ID" in Merchants): its own price stays while it has
+ *     a pair, and autopricing takes the size over once that is sold. Only
+ *     for stores that keep real stock on a location of their own; without
+ *     the field nothing changes (Dario, 12-12-2026).
  *
  *   - a size we push a price for (shopify_price set): Lojiq Stock is priced
  *     by the consignment push every 30 minutes, with the same margins since
@@ -29,6 +34,16 @@ const UPDATE = `
   }
 `;
 
+const OWN_STOCK = `
+  query ownStock($id: ID!, $location: ID!) {
+    product(id: $id) {
+      variants(first: 250) {
+        nodes { legacyResourceId inventoryItem { inventoryLevel(locationId: $location) { quantities(names: ["available"]) { quantity } } } }
+      }
+    }
+  }
+`;
+
 const clean = (sku) => String(sku || "").trim().toUpperCase().replace(/\s+/g, "-");
 const gid = (kind, id) => (String(id).startsWith("gid://") ? String(id) : `gid://shopify/${kind}/${id}`);
 
@@ -36,9 +51,9 @@ const gid = (kind, id) => (String(id).startsWith("gid://") ? String(id) : `gid:/
  * What would change: one entry per variant whose price moves.
  * listings: store_listings rows; prices: Map "SKU|size" -> price.
  */
-export function planLivePrices({ listings, prices }) {
+export function planLivePrices({ listings, prices, ownStock = null }) {
   const changes = [];
-  const skipped = { custom: 0, own: 0, ours: 0, same: 0, noPrice: 0 };
+  const skipped = { custom: 0, own: 0, ours: 0, same: 0, noPrice: 0, ownStock: 0 };
 
   for (const l of listings) {
     if (!l.shopify_variant_id || !l.shopify_product_id) continue;
@@ -49,6 +64,7 @@ export function planLivePrices({ listings, prices }) {
     if (Number(l.custom_price) > 0 || l.price_mode === "custom") { skipped.custom += 1; continue; }
     if (l.price_mode === "own") { skipped.own += 1; continue; }
     if (Number(l.shopify_price) > 0) { skipped.ours += 1; continue; }
+    if (ownStock?.has(String(l.shopify_variant_id))) { skipped.ownStock += 1; continue; }
 
     const now = Number(l.store_price ?? l.shopify_price);
 
@@ -63,7 +79,27 @@ export function planLivePrices({ listings, prices }) {
   return { changes, skipped };
 }
 
-export async function writeLivePrices({ db, graphql, merchantId, liveSkus, rows, apply = true, log = console }) {
+/*
+ * The variants of these products with a pair on the store's own location.
+ * Only asked for the products whose prices would move, so a pass costs one
+ * read per changed product, not one per product in the shop.
+ */
+export async function readOwnStock({ graphql, productIds, locationId }) {
+  const held = new Set();
+
+  for (const productId of productIds) {
+    const data = await graphql(OWN_STOCK, { id: gid("Product", productId), location: gid("Location", locationId) });
+
+    for (const v of data?.product?.variants?.nodes || []) {
+      const available = Number(v?.inventoryItem?.inventoryLevel?.quantities?.[0]?.quantity) || 0;
+      if (available > 0) held.add(String(v.legacyResourceId));
+    }
+  }
+
+  return held;
+}
+
+export async function writeLivePrices({ db, graphql, merchantId, liveSkus, rows, apply = true, ownLocationId = "", log = console }) {
   if (!liveSkus.size) return { live: 0 };
 
   const prices = new Map();
@@ -99,7 +135,17 @@ export async function writeLivePrices({ db, graphql, merchantId, liveSkus, rows,
     ));
   }
 
-  const { changes, skipped } = planLivePrices({ listings, prices });
+  let { changes, skipped } = planLivePrices({ listings, prices });
+
+  /*
+    Without knowing the store's own stock a change is never written: better a
+    price that waits a pass than a pair of theirs sold at the market price.
+  */
+  if (ownLocationId && changes.length) {
+    if (!graphql) return { live: liveSkus.size, error: "own stock location set, but no Shopify connection" };
+    const ownStock = await readOwnStock({ graphql, productIds: [...new Set(changes.map((c) => c.productId))], locationId: ownLocationId });
+    ({ changes, skipped } = planLivePrices({ listings, prices, ownStock }));
+  }
   const byProduct = new Map();
 
   for (const c of changes) {
