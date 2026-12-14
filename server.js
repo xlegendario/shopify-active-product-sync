@@ -6,6 +6,7 @@ import { createClient } from "@supabase/supabase-js";
 import { runConsignmentForAll, runChosenNow, backfillPhotosForAll } from "./consignmentRun.js";
 import { normalizeSize } from "./sizes.js";
 import { autopriceMerchant } from "./autopriceRun.js";
+import { runOwnStockStep, syncFastTag } from "./ownStockSwitch.js";
 import { startBands } from "./autoprice.js";
 import { previewMerchant } from "./autopricePreview.js";
 import { storeProPrices, storeGoatPrices, supabase as marketDb, refreshMarketPrices, readDewuFee } from "./marketPrices.js";
@@ -4481,6 +4482,34 @@ const JOBS = {
       autopriceAll({ onlyClientId: client || "", skus: skus || "", apply: String(apply ?? "true") !== "false" })
   },
 
+  fastTags: {
+    /*
+      The fast-delivery tag ("Snelle levering") for stores with their own
+      stock location in Merchants: on every product with a pair in stock
+      (theirs or ours), off the rest. Their collection page label reads it.
+      Only stores that went through the own-stock switch have the field, so
+      no virtual stock is left to make every product look in stock.
+    */
+    schedule: process.env.CRON_FAST_TAGS || "10,40 * * * *",
+    what: "the fast-delivery tag for stores with an own stock location",
+    run: async ({ client } = {}) => {
+      const stores = (await fetchActiveMerchants()).filter((m) =>
+        String(m.fields["Shopify Own Stock Location ID"] || "").trim() && (!client || m.fields["Client ID"] === client));
+      const results = [];
+
+      for (const m of stores) {
+        const graphql = async (query, variables) => {
+          const body = await shopifyGraphQL(m, query, variables);
+          if (body.errors?.length) throw new Error(body.errors.map((e) => e.message).join("; ").slice(0, 300));
+          return body.data;
+        };
+        results.push({ store: m.name, ...(await syncFastTag({ graphql, apply: true }).catch((e) => ({ error: e.message }))) });
+      }
+
+      return results;
+    }
+  },
+
   woovinMarket: {
     /*
       Market prices for the styles the Woovin service lists without holding
@@ -4626,6 +4655,61 @@ app.post("/jobs/:job", async (req, res) => {
   if (req.query.apply) options.apply = String(req.query.apply);
 
   res.json(await runJob(req.params.job, "manual", options));
+});
+
+/*
+ * The steps of moving a store onto a location of its own (ownStockSwitch.js).
+ * Started here and run in the background - a backup of 30k variants takes
+ * longer than a request may - with the outcome at GET /own-stock/:step.
+ * A dry run unless apply=true.
+ */
+const ownStockRuns = new Map();
+
+app.post("/own-stock/:step", async (req, res) => {
+  if (!KC_PORTAL_SECRET || String(req.headers["x-kc-secret"] || "") !== KC_PORTAL_SECRET) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+
+  const step = req.params.step;
+  const client = String(req.query.client || "").trim();
+  const merchant = (await fetchActiveMerchants()).find((m) => m.fields?.["Client ID"] === client);
+
+  if (!merchant) return res.status(404).json({ error: `no active store ${client}` });
+  if (ownStockRuns.get(step)?.running) return res.status(409).json({ error: `${step} is still running` });
+
+  const run = { running: true, started: new Date().toISOString(), client, apply: req.query.apply === "true" };
+  ownStockRuns.set(step, run);
+  res.json({ started: step, ...run });
+
+  try {
+    run.result = await runOwnStockStep({
+      step,
+      clientId: client,
+      env: process.env,
+      graphql: async (query, variables) => {
+        const body = await shopifyGraphQL(merchant, query, variables);
+        if (body.errors?.length) throw new Error(body.errors.map((e) => e.message).join("; ").slice(0, 300));
+        return body.data;
+      },
+      location: String(req.query.location || "").trim(),
+      name: String(req.query.name || "").trim(),
+      apply: run.apply
+    });
+  } catch (error) {
+    run.error = error.message;
+  }
+
+  run.running = false;
+  run.finished = new Date().toISOString();
+  console.log(`OWN STOCK ${step} ${client}: ` + JSON.stringify(run.error || run.result).slice(0, 1500));
+});
+
+app.get("/own-stock/:step", (req, res) => {
+  if (!KC_PORTAL_SECRET || String(req.headers["x-kc-secret"] || "") !== KC_PORTAL_SECRET) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+
+  res.json(ownStockRuns.get(req.params.step) || { none: true });
 });
 
 app.get("/jobs", (_req, res) => {
