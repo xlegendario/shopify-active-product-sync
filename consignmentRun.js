@@ -27,6 +27,7 @@ import { createStockxClient } from "./stockxSizes.js";
 import { photoSources, photosForSkus, photosFor } from "./storePhotos.js";
 import { createShopifyWriter, applyPlan, productImageUrl } from "./shopifyWriter.js";
 import { wantsNormalizedPhotos, normalizedPhotoUrls, isNormalizedPhoto } from "./photoNormalize.js";
+import { withStoreSkus } from "./merchantSkus.js";
 import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSetting, readSellsWithoutStock } from "./storeState.js";
 import { expressOptionOn } from "./delivery.js";
 import { barcodeFinderFor } from "./barcodes.js";
@@ -990,6 +991,9 @@ export async function runConsignmentForMerchant({
     flag: partnerPass ? null : flag,
     alsoOurs: otherOurs && otherOurs !== locationId ? [otherOurs] : []
   });
+
+  // A store that glues the size onto its SKU: read as the style code, or nothing matches.
+  withStoreSkus(merchant, state.rows);
 
   // Express and Standard: only the prices set on the variant our pair goes on (never Standard's).
   if (expressOptionOn(fields)) {
