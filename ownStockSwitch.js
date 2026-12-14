@@ -197,13 +197,18 @@ const groupBy = (list, key) => {
 export async function clearVirtualStock({ graphql, location, apply = false, log = console }) {
   if (!location) throw new Error("which location holds the virtual stock? (location=)");
 
-  const variants = await readVariants({ graphql, log });
+  // Only sizes with a SKU: those autopricing and our stock can fill. A size
+  // without one (clothing) keeps its stock and policy, or it would be sold
+  // with nothing behind it.
+  const all = await readVariants({ graphql, log });
+  const variants = all.filter((v) => String(v.sku || "").trim());
   const toZero = variants.filter((v) => v.tracked && (v.levels[location] || 0) !== 0)
     .map((v) => ({ item: v.item, location, quantity: 0, was: v.levels[location] }));
   const toContinue = variants.filter((v) => v.policy !== "CONTINUE");
 
   const report = {
     variants: variants.length,
+    withoutSku: all.length - variants.length,
     zeroed: toZero.length,
     pieces: toZero.reduce((sum, c) => sum + c.was, 0),
     toContinue: toContinue.length

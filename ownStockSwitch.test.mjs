@@ -24,18 +24,22 @@ test("removeLightning skips a value that would clash with another", async () => 
   assert.equal(report.clashCount, 1);
 });
 
-test("clear: dry run counts the virtual stock and the variants to put on continue", async () => {
+test("clear: dry run counts the virtual stock and the variants to put on continue, sizes without a SKU left alone", async () => {
   const graphql = async () => ({ productVariants: { pageInfo: { hasNextPage: false }, nodes: [
-    { id: "gid://shopify/ProductVariant/1", product: { id: "gid://shopify/Product/9" }, inventoryPolicy: "DENY",
+    { id: "gid://shopify/ProductVariant/1", product: { id: "gid://shopify/Product/9" }, sku: "DD1391-100", inventoryPolicy: "DENY",
       inventoryItem: { id: "gid://shopify/InventoryItem/1", tracked: true, inventoryLevels: { nodes: [
         { location: { id: "gid://shopify/Location/5" }, quantities: [{ quantity: 3 }] },
         { location: { id: "gid://shopify/Location/6" }, quantities: [{ quantity: 1 }] }
       ] } } },
-    { id: "gid://shopify/ProductVariant/2", product: { id: "gid://shopify/Product/9" }, inventoryPolicy: "CONTINUE",
-      inventoryItem: { id: "gid://shopify/InventoryItem/2", tracked: true, inventoryLevels: { nodes: [] } } }
+    { id: "gid://shopify/ProductVariant/2", product: { id: "gid://shopify/Product/9" }, sku: "DD1391-100", inventoryPolicy: "CONTINUE",
+      inventoryItem: { id: "gid://shopify/InventoryItem/2", tracked: true, inventoryLevels: { nodes: [] } } },
+    { id: "gid://shopify/ProductVariant/3", product: { id: "gid://shopify/Product/8" }, sku: "", inventoryPolicy: "DENY",
+      inventoryItem: { id: "gid://shopify/InventoryItem/3", tracked: true, inventoryLevels: { nodes: [
+        { location: { id: "gid://shopify/Location/5" }, quantities: [{ quantity: 4 }] }
+      ] } } }
   ] } });
   const report = await clearVirtualStock({ graphql, location: "5", log: { log() {} } });
-  assert.deepEqual(report, { dryRun: true, variants: 2, zeroed: 1, pieces: 3, toContinue: 1 });
+  assert.deepEqual(report, { dryRun: true, variants: 2, withoutSku: 1, zeroed: 1, pieces: 3, toContinue: 1 });
 });
 
 test("the fast tag goes on stocked products and off the rest", async () => {
