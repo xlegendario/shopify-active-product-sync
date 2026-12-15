@@ -26,7 +26,7 @@
  */
 
 export const FAST_TAG = "Snelle levering";
-const BUCKET = "backups";
+export const BUCKET = "backups";
 
 const gid = (kind, id) => (String(id).startsWith("gid://") ? String(id) : `gid://shopify/${kind}/${id}`);
 const legacy = (id) => String(id || "").replace(/^gid:\/\/shopify\/\w+\//, "");
@@ -87,7 +87,7 @@ export async function readVariants({ graphql, log = console }) {
   return variants;
 }
 
-async function storage(env, path, init = {}) {
+export async function storage(env, path, init = {}) {
   const base = String(env.SUPABASE_URL || "").replace(/\/+$/, "");
   const response = await fetch(`${base}/storage/v1/${path}`, {
     ...init,

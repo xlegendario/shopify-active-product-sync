@@ -48,6 +48,28 @@ test("a size deleted from the shop is not sent along: it would fail the whole pr
   assert.deepEqual(report.problems, []);
 });
 
+test("a size with our stock on our location is left to the consignment push", async () => {
+  const listings = [
+    { sku: "FZ5808-001", size: "40.5", shopify_product_id: "1", shopify_variant_id: "11", store_price: 190 },
+    { sku: "FZ5808-001", size: "41", shopify_product_id: "1", shopify_variant_id: "12", store_price: 199.5 }
+  ];
+  const db = { select: async (table) => table === "store_catalogue_products" ? [{ shopify_product_id: "1" }] : listings };
+  const rows = [{ sku: "FZ5808-001", size: "40.5", status: "open", price: 226 }, { sku: "FZ5808-001", size: "41", status: "open", price: 189 }];
+  const written = [];
+  const graphql = async (query, vars) => {
+    if (query.includes("ownStock")) {
+      assert.equal(vars.location, "gid://shopify/Location/55");
+      return { product: { variants: { nodes: [{ legacyResourceId: "11", inventoryItem: { inventoryLevel: { quantities: [{ quantity: 1 }] } } }] } } };
+    }
+    written.push(...vars.variants.map((v) => [v.id, v.price]));
+    return { productVariantsBulkUpdate: { userErrors: [] } };
+  };
+  const report = await writeLivePrices({ db, graphql, merchantId: "rec1", liveSkus: new Set(["FZ5808-001"]), rows, lojiqLocationId: "55", log: { log() {} } });
+
+  assert.deepEqual(written, [["gid://shopify/ProductVariant/12", "189"]]);
+  assert.equal(report.skipped.ours, 1);
+});
+
 test("a size the store holds on its own location keeps its price; sold out, autopricing takes it", async () => {
   const listings = [
     { sku: "DD1391-100", size: "42", shopify_product_id: "1", shopify_variant_id: "11", store_price: 199.95 },

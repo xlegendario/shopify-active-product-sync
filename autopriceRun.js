@@ -9,6 +9,7 @@
  */
 import { allowedSources, outlierKeys, priceSize, readOwnBands } from "./autoprice.js";
 import { writeLivePrices } from "./livePriceWriter.js";
+import { closedSizesStore } from "./closedSizes.js";
 import { refreshMarketPrices, readDewuFee, supabase } from "./marketPrices.js";
 import { expressOptionOn } from "./delivery.js";
 import { writeStandardVariants } from "./standardWriter.js";
@@ -183,7 +184,12 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
   const live = own && liveSkus.size && !express
     ? await writeLivePrices({
         db, graphql, merchantId, liveSkus, rows, apply, log,
-        ownLocationId: String(merchant["Shopify Own Stock Location ID"] || "").trim()
+        ownLocationId: String(merchant["Shopify Own Stock Location ID"] || "").trim(),
+        // The consignment push prices our stock only with both of these on.
+        lojiqLocationId: merchant["Price Sync?"] && merchant["Consignment Sync?"] ? String(merchant["Shopify Location ID"] || "").trim() : "",
+        closedStore: subscribed ? closedSizesStore({ env, clientId: merchant["Client ID"] }) : null,
+        // Every style this run looked at, also the ones no market knows.
+        scope: new Set(skus)
       })
     : null;
 
