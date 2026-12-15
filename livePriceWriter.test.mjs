@@ -23,7 +23,29 @@ test("only moved prices are written; Custom Price and unpriced sizes are left al
   });
 
   assert.deepEqual(changes.map((c) => [c.size, c.from, c.to]), [["42", 199.5, 170.5]]);
-  assert.deepEqual(skipped, { custom: 1, own: 1, ours: 1, same: 1, noPrice: 1, ownStock: 0 });
+  assert.deepEqual(skipped, { custom: 1, own: 1, ours: 1, same: 1, noPrice: 1, ownStock: 0, gone: 0 });
+});
+
+test("a size deleted from the shop is not sent along: it would fail the whole product", async () => {
+  const listing = (id, size, status) => ({ sku: "FZ5808-001", size, status, shopify_product_id: "1", shopify_variant_id: id, store_price: 209.5 });
+  const listings = [listing("11", "43", "active"), listing("12", "44", "inactive"), listing("13", "44", "active")];
+  const db = {
+    select: async (table, query) => {
+      if (table === "store_catalogue_products") return [{ shopify_product_id: "1" }];
+      assert.match(query, /select=[^&]*\bstatus\b/);
+      return listings;
+    }
+  };
+  const graphql = async (query, vars) => {
+    const gone = vars.variants.some((v) => v.id.endsWith("/12"));
+    return { productVariantsBulkUpdate: { userErrors: gone ? [{ message: "Product variant does not exist" }] : [] } };
+  };
+  const rows = [{ sku: "FZ5808-001", size: "43", status: "open", price: 322 }, { sku: "FZ5808-001", size: "44", status: "open", price: 213 }];
+  const report = await writeLivePrices({ db, graphql, merchantId: "rec1", liveSkus: new Set(["FZ5808-001"]), rows, log: { log() {} } });
+
+  assert.equal(report.written, 2);
+  assert.equal(report.skipped.gone, 1);
+  assert.deepEqual(report.problems, []);
 });
 
 test("a size the store holds on its own location keeps its price; sold out, autopricing takes it", async () => {

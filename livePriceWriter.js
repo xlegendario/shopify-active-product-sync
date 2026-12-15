@@ -19,6 +19,10 @@
  *     for stores that keep real stock on a location of their own; without
  *     the field nothing changes (Dario, 12-12-2026).
  *
+ *   - a size that is gone from the shop (status inactive): Shopify refuses
+ *     the whole product when one variant in the call no longer exists, so
+ *     one deleted size kept 75 SNEAKEREGEER products on their old prices
+ *     (15-12-2026);
  *   - a size we push a price for (shopify_price set): Lojiq Stock is priced
  *     by the consignment push every 30 minutes, with the same margins since
  *     the Pricing tab (07-12-2026). Writing it here as well would have the
@@ -53,10 +57,11 @@ const gid = (kind, id) => (String(id).startsWith("gid://") ? String(id) : `gid:/
  */
 export function planLivePrices({ listings, prices, ownStock = null }) {
   const changes = [];
-  const skipped = { custom: 0, own: 0, ours: 0, same: 0, noPrice: 0, ownStock: 0 };
+  const skipped = { custom: 0, own: 0, ours: 0, same: 0, noPrice: 0, ownStock: 0, gone: 0 };
 
   for (const l of listings) {
     if (!l.shopify_variant_id || !l.shopify_product_id) continue;
+    if (l.status && l.status !== "active") { skipped.gone += 1; continue; }
 
     const price = prices.get(clean(l.sku) + "|" + String(l.size || "").trim());
 
@@ -129,7 +134,7 @@ export async function writeLivePrices({ db, graphql, merchantId, liveSkus, rows,
     */
     listings.push(...await db.select(
       "store_listings",
-      "select=sku,size,shopify_product_id,shopify_variant_id,shopify_price,store_price,custom_price,price_mode&order=id.asc" +
+      "select=sku,size,status,shopify_product_id,shopify_variant_id,shopify_price,store_price,custom_price,price_mode&order=id.asc" +
         "&merchant_record_id=eq." + encodeURIComponent(merchantId) +
         "&shopify_product_id=in.(" + ids.map((id) => `"${id}"`).join(",") + ")"
     ));
