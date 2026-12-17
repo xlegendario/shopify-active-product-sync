@@ -359,6 +359,19 @@ const UPDATE = `
 `;
 
 /*
+ * The store's own SEO text stays; ours only fills what is empty. Shopify
+ * clears the SEO field that is left out of an update, so both go along as
+ * soon as one of them changes.
+ */
+export function seoFields(current, seo, meta) {
+  const title = current?.title || seo;
+  const description = current?.description || meta;
+  if (title === current?.title && description === current?.description) return {};
+
+  return { ...(title ? { title } : {}), ...(description ? { description } : {}) };
+}
+
+/*
  * graphql(query, variables) answers with the response's `data`.
  * Dry unless apply: decides and writes the texts, but changes nothing in
  * Shopify or the library.
@@ -448,10 +461,7 @@ export async function describeStore({ graphql, storeName, apply = false, max = M
 
       if (!apply) continue;
 
-      // The store's own SEO text stays; ours only fills what is empty.
-      const seoInput = {};
-      if (seo && !product.seo?.title) seoInput.title = seo;
-      if (meta && !product.seo?.description) seoInput.description = meta;
+      const seoInput = seoFields(product.seo, seo, meta);
 
       const result = await graphql(UPDATE, {
         product: { id: product.id, descriptionHtml: html, ...(Object.keys(seoInput).length ? { seo: seoInput } : {}) }

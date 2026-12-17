@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { renderDescription, textProblems, fromTemplate, normalizeStyle } from "./productDescriptions.js";
+import { renderDescription, textProblems, fromTemplate, normalizeStyle, seoFields } from "./productDescriptions.js";
 
 const good = {
   body: [
@@ -49,4 +49,13 @@ test("the store name goes in, and shortens when the title would run over", () =>
 
 test("style codes are compared without case or spaces", () => {
   assert.equal(normalizeStyle(" fv5029-010 "), "FV5029-010");
+});
+
+test("a store's own SEO field goes along when the other one is filled", () => {
+  assert.deepEqual(seoFields({ title: "Own title", description: null }, "Ours", "Our text"), {
+    title: "Own title",
+    description: "Our text"
+  });
+  assert.deepEqual(seoFields({ title: "Own", description: "Own" }, "Ours", "Our text"), {});
+  assert.deepEqual(seoFields(null, "Ours", "Our text"), { title: "Ours", description: "Our text" });
 });
