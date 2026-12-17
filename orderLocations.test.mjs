@@ -20,3 +20,15 @@ test("every page is read, with the location of each order", async () => {
 test("a date that is not one is refused", async () => {
   await assert.rejects(readOrderLocations({ graphql: async () => ({}), since: "x" }));
 });
+
+test("each sold size carries what the shop says it holds now", async () => {
+  const sold = { ...node("#1"), lineItems: { nodes: [{ sku: "A", variantTitle: "42", quantity: 1, variant: { id: "v1" } }] } };
+  const level = { updatedAt: "x", location: { name: "Own" }, quantities: [{ name: "available", quantity: -1 }] };
+  const graphql = async (query) => query.includes("SoldStock")
+    ? { nodes: [{ id: "v1", inventoryPolicy: "CONTINUE", inventoryQuantity: -1, inventoryItem: { tracked: true, inventoryLevels: { nodes: [level] } } }, null] }
+    : { orders: { pageInfo: { hasNextPage: false }, nodes: [sold] } };
+  const [order] = await readOrderLocations({ graphql, since: "2026-11-20" });
+
+  assert.equal(order.lines[0].stock.policy, "CONTINUE");
+  assert.equal(order.lines[0].stock.levels[0].available, -1);
+});

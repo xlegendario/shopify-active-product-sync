@@ -12,7 +12,8 @@ const ORDERS = `
       nodes {
         name
         createdAt
-        lineItems(first: 10) { nodes { sku variantTitle quantity } }
+        cancelledAt
+        lineItems(first: 10) { nodes { sku variantTitle quantity variant { id } } }
         fulfillmentOrders(first: 10) {
           nodes {
             status
@@ -25,6 +26,58 @@ const ORDERS = `
     }
   }
 `;
+
+/*
+ * What the shop says it holds of the sizes it sold, per location, and
+ * whether it keeps selling them at zero. A level below zero is a pair sold
+ * that was not there.
+ */
+const STOCK = `
+  query SoldStock($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on ProductVariant {
+        id
+        inventoryPolicy
+        inventoryQuantity
+        inventoryItem {
+          tracked
+          inventoryLevels(first: 15) {
+            nodes {
+              updatedAt
+              location { name }
+              quantities(names: ["available", "on_hand"]) { name quantity }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+async function readSoldStock(graphql, ids) {
+  const found = new Map();
+
+  for (let i = 0; i < ids.length; i += 20) {
+    const data = await graphql(STOCK, { ids: ids.slice(i, i + 20) });
+
+    for (const node of data.nodes) {
+      if (!node?.id) continue;
+
+      found.set(node.id, {
+        policy: node.inventoryPolicy,
+        total: node.inventoryQuantity,
+        tracked: node.inventoryItem?.tracked ?? null,
+        levels: (node.inventoryItem?.inventoryLevels?.nodes || []).map((level) => ({
+          location: level.location?.name || null,
+          updatedAt: level.updatedAt,
+          ...Object.fromEntries(level.quantities.map((q) => [q.name, q.quantity]))
+        }))
+      });
+    }
+  }
+
+  return found;
+}
 
 export async function readOrderLocations({ graphql, since }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) throw new Error("since must be YYYY-MM-DD");
@@ -39,6 +92,7 @@ export async function readOrderLocations({ graphql, since }) {
       orders.push({
         order: order.name,
         createdAt: order.createdAt,
+        cancelledAt: order.cancelledAt || null,
         lines: order.lineItems.nodes,
         assigned: order.fulfillmentOrders.nodes.map((node) => ({
           status: node.status,
@@ -52,6 +106,13 @@ export async function readOrderLocations({ graphql, since }) {
 
     after = data.orders.pageInfo.hasNextPage ? data.orders.pageInfo.endCursor : null;
   } while (after);
+
+  const ids = [...new Set(orders.flatMap((order) => order.lines.map((line) => line.variant?.id).filter(Boolean)))];
+  const stock = ids.length ? await readSoldStock(graphql, ids) : new Map();
+
+  for (const order of orders) {
+    for (const line of order.lines) line.stock = stock.get(line.variant?.id) || null;
+  }
 
   return orders;
 }
