@@ -12,6 +12,7 @@ import { startBands } from "./autoprice.js";
 import { previewMerchant } from "./autopricePreview.js";
 import { storeProPrices, storeGoatPrices, supabase as marketDb, refreshMarketPrices, readDewuFee } from "./marketPrices.js";
 import { describeStore, createDescriptionWriter } from "./productDescriptions.js";
+import { translateStore, createDutchWriter } from "./dutchDescriptions.js";
 import { photoSources } from "./storePhotos.js";
 import { fillModels, sortCollections, soldUnits } from "./storefrontOrder.js";
 import { runTrends, supabaseRest } from "./trends.js";
@@ -4150,7 +4151,15 @@ app.post("/autoprice/alert", async (req, res) => {
  * Only for the stores named in DESCRIPTION_CLIENTS (Client IDs from
  * Merchants), and dry unless DESCRIPTION_APPLY is true. A store's own text is
  * never replaced: only an empty description, and only empty SEO fields.
+ *
+ * The stores in DESCRIPTION_DUTCH_CLIENTS also get the Dutch translation, in
+ * the same run so a new product never sits on /nl in English for long.
  */
+const DUTCH_CLIENTS = String(process.env.DESCRIPTION_DUTCH_CLIENTS ?? "CL-00031")
+  .split(",")
+  .map((id) => id.trim())
+  .filter(Boolean);
+
 const DESCRIPTION_APPLY = String(process.env.DESCRIPTION_APPLY || "").toLowerCase() === "true";
 
 async function describeAll({ onlyClientId = "", apply = DESCRIPTION_APPLY } = {}) {
@@ -4169,8 +4178,9 @@ async function describeAll({ onlyClientId = "", apply = DESCRIPTION_APPLY } = {}
   const reports = [];
 
   for (const merchant of merchants) {
+    const graphql = async (query, variables) => (await shopifyGraphQL(merchant, query, variables)).data;
     const report = await describeStore({
-      graphql: async (query, variables) => (await shopifyGraphQL(merchant, query, variables)).data,
+      graphql,
       storeName: merchant.name,
       apply,
       writer
@@ -4183,6 +4193,26 @@ async function describeAll({ onlyClientId = "", apply = DESCRIPTION_APPLY } = {}
         (apply ? "" : " (dry)")
     );
     for (const f of report.failed) console.warn("DESCRIPTION FAILED", merchant.name, f.handle, f.reason);
+
+    if (DUTCH_CLIENTS.includes(merchant.fields["Client ID"])) {
+      // The English texts above are already saved; a problem here must not hide them.
+      report.dutch = await translateStore({
+        graphql,
+        storeName: merchant.name,
+        apply,
+        writer: process.env.ANTHROPIC_API_KEY ? createDutchWriter() : null
+      }).catch((error) => ({ status: error.message, missing: 0, written: [], skipped: [], failed: [] }));
+
+      const { dutch } = report;
+      console.log(
+        `DESCRIPTIONS NL ${merchant.name}: ${dutch.missing} missing or outdated, ${dutch.written.length} written, ` +
+          `${dutch.failed.length} failed` +
+          (dutch.cost ? `, ~$${dutch.cost.usd}` : "") +
+          (dutch.status ? ` - ${dutch.status}` : "") +
+          (apply ? "" : " (dry)")
+      );
+      for (const f of dutch.failed) console.warn("DESCRIPTION NL FAILED", merchant.name, f.handle, f.reason);
+    }
 
     reports.push(report);
   }

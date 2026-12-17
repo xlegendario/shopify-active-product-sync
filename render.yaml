@@ -107,6 +107,10 @@ services:
       # velden: eigen tekst van een winkel wordt nooit overschreven.
       - key: DESCRIPTION_CLIENTS
         value: CL-00031
+      # Deze winkels krijgen in dezelfde run ook de Nederlandse vertaling.
+      # De Shopify-app heeft daarvoor read_translations en write_translations nodig.
+      - key: DESCRIPTION_DUTCH_CLIENTS
+        value: CL-00031
       - key: CRON_DESCRIPTIONS
         value: '40 */2 * * *'
       # Schrijven aan/uit. Uit = droog: bepaalt en schrijft de teksten, maar
