@@ -1,3 +1,4 @@
+import { readOrderLocations } from "./orderLocations.js";
 import express from "express";
 import crypto from "node:crypto";
 import cron from "node-cron";
@@ -4491,6 +4492,28 @@ const JOBS = {
       barcodesAll({ onlyClientId: client || "", apply: apply === undefined ? BARCODE_APPLY : String(apply) === "true" })
   },
 
+  orderLocations: {
+    /*
+      By hand only: whose stock an order was sold from, for one store.
+      Reads and nothing else.
+    */
+    schedule: "",
+    what: "the location each order of one store was assigned to (read only)",
+    run: async ({ client, since } = {}) => {
+      const merchant = client && (await fetchActiveMerchants()).find((m) => m.fields?.["Client ID"] === client);
+      if (!merchant) throw new Error(`no active store ${client || ""}`);
+
+      return readOrderLocations({
+        since: since || "",
+        graphql: async (query, variables) => {
+          const body = await shopifyGraphQL(merchant, query, variables);
+          if (body.errors?.length) throw new Error(body.errors.map((e) => e.message).join("; ").slice(0, 300));
+          return body.data;
+        }
+      });
+    }
+  },
+
   products: {
     schedule: process.env.CRON_PRODUCTS || "0 1 * * *",
     what: "the catalogue pass, longest-unseen stores first, within its budget",
@@ -4576,6 +4599,7 @@ app.post("/jobs/:job", async (req, res) => {
   // Only the autoprice job reads these: a few style codes, and a dry run.
   if (req.query.skus) options.skus = String(req.query.skus);
   if (req.query.apply) options.apply = String(req.query.apply);
+  if (req.query.since) options.since = String(req.query.since);
 
   res.json(await runJob(req.params.job, "manual", options));
 });
@@ -4745,6 +4769,9 @@ if (CRON_ENABLED) {
   }
 
   for (const [name, job] of Object.entries(JOBS)) {
+    // By hand only.
+    if (!job.schedule) continue;
+
     cron.schedule(job.schedule, () => runJob(name, "schedule"), {
       timezone: process.env.TZ || "Europe/Amsterdam"
     });
