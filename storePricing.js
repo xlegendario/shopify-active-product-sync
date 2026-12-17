@@ -288,9 +288,27 @@ export const STORE_MARGINS = "Store Margins (portal)";
 
 export function readStoreMargins(raw) {
   return (Array.isArray(raw) ? raw : [])
-    .map((b) => ({ from: Number(b?.from), margin: Number(b?.margin) }))
+    .map((b) => {
+      const stock = b?.stock === null || b?.stock === undefined ? NaN : Number(b.stock);
+
+      return {
+        from: Number(b?.from),
+        margin: Number(b?.margin),
+        ...(Number.isFinite(stock) && stock >= 0 ? { stock } : {})
+      };
+    })
     .filter((b) => Number.isFinite(b.from) && b.from >= 0 && Number.isFinite(b.margin) && b.margin >= 0)
     .sort((a, b) => a.from - b.from);
+}
+
+/*
+ * The bands our own stock sells on. A store may set a margin of its own for
+ * Lojiq Stock (`stock` on a band, Dario 17-12-2026: SNEAKEREGEER wants sharper
+ * market prices and its margin on our pairs as it is). `margin` stays what
+ * every market price is built with; without `stock` the two are the same.
+ */
+export function stockBands(bands) {
+  return bands.map((b) => ({ from: b.from, margin: b.stock ?? b.margin }));
 }
 
 /*
@@ -322,7 +340,7 @@ export function sellingPriceFor({ buyingPrice, vatType, merchantFields }) {
 
   if (!Number.isFinite(paid) || paid <= 0 || divisor === null) return null;
 
-  return storeBandPrice({ basis: Math.round(paid * divisor * 100) / 100, bands, merchantFields });
+  return storeBandPrice({ basis: Math.round(paid * divisor * 100) / 100, bands: stockBands(bands), merchantFields });
 }
 
 export function minimumSellingPrice({ buyingPrice: cost, vatType, merchantFields, round = true }) {
