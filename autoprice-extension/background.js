@@ -228,7 +228,20 @@ async function readProApi(productId, parallel) {
     const eu = (v?.sizeChart?.displayOptions || []).find((o) => o?.type === "eu")?.size;
     const size = String(eu || v?.traits?.size || "").replace(/^EU\s*/i, "").trim();
 
-    if (size) rows.push({ id: v.id, size, buyNow, asks: Number(standard?.count) });
+    /*
+      The lowest ask of every service level in the same reply (standard,
+      expressStandard, ...). Stored next to the price, never used as one: it
+      is there to measure how many sizes can be bought with fast shipping.
+    */
+    const levels = {};
+
+    for (const [name, level] of Object.entries(v?.market?.state?.askServiceLevels || {})) {
+      const amount = Number(level?.lowest?.amount);
+
+      if (amount > 0) levels[name] = { ask: amount, count: Number(level?.count) || null };
+    }
+
+    if (size) rows.push({ id: v.id, size, buyNow, asks: Number(standard?.count), levels });
   }
 
   const sizes = {};
@@ -244,7 +257,7 @@ async function readProApi(productId, parallel) {
         const total = Number(r?.data?.shippedPricing?.estimate?.total);
 
         if (total > 0) {
-          sizes[row.size] = { total, buyNow: row.buyNow, ...(Number.isFinite(row.asks) ? { asks: row.asks } : {}) };
+          sizes[row.size] = { total, buyNow: row.buyNow, levels: row.levels, ...(Number.isFinite(row.asks) ? { asks: row.asks } : {}) };
         }
       }));
     }

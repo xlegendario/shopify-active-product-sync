@@ -382,9 +382,25 @@ export async function refreshMarketPrices(skus, {
 }
 
 /*
+ * The lowest ask per StockX service level, as the extension sends it since
+ * v1.3.2. Kept in raw for measuring only; nothing prices on it.
+ */
+function askLevels(levels) {
+  const out = {};
+
+  for (const [name, level] of Object.entries(levels && typeof levels === "object" ? levels : {}).slice(0, 10)) {
+    const ask = Number(level?.ask);
+
+    if (ask > 0) out[String(name).slice(0, 40)] = { ask, count: Number(level?.count) || null };
+  }
+
+  return Object.keys(out).length ? { levels: out } : {};
+}
+
+/*
  * What the autopricing extension read on the Pro page for one product.
  *
- * sizes: { "42.5": { total, buyNow, asks } } - EU sizes, Total incl. tax.
+ * sizes: { "42.5": { total, buyNow, asks, levels } } - EU sizes, Total incl. tax.
  */
 export async function storeProPrices({ db, sku, sizes, failed = false }) {
   const at = new Date().toISOString();
@@ -411,7 +427,7 @@ export async function storeProPrices({ db, sku, sizes, failed = false }) {
     .map(([size, v]) => ({
       sku: clean(sku), size: sizeKey(size), source: "stockx_pro", cost: Number(v.total),
       depth: Number.isFinite(Number(v.asks)) ? Number(v.asks) : null,
-      raw: { buyNow: v.buyNow ?? null }, observed_at: at
+      raw: { buyNow: v.buyNow ?? null, ...askLevels(v.levels) }, observed_at: at
     }));
 
   const unique = [...new Map(rows.sort((x, y) => y.cost - x.cost).map((r) => [r.size, r])).values()];
