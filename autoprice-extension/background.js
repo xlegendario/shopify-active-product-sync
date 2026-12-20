@@ -173,12 +173,17 @@ async function readProApi(productId, parallel) {
   for (let i = 0; i < 30 && !(docs?.variants && docs?.pricing); i += 1) {
     const client = window.__APOLLO_CLIENT__;
     const queries = client?.queryManager?.queries ? [...client.queryManager.queries.values()] : [];
-    const find = (name) => queries.find((q) => q.document?.definitions?.some((d) => d.name?.value === name))?.document;
+    const find = (name) => queries.find((q) => q.document?.definitions?.some((d) => d.name?.value === name));
+    const pricing = find("PurchasePricing");
 
     // The account's VAT number as the page itself sends it (a reference, "*01").
-    const vatId = queries.map((q) => q.variables?.buyerVatId).find(Boolean);
+    const vatId = queries.map((q) => q.variables?.buyerVatId || q.variables?.shippedPricingInput?.buyerVatId).find(Boolean);
 
-    docs = { variants: find("ProductVariants"), pricing: find("PurchasePricing"), vatId };
+    docs = {
+      variants: find("ProductVariants")?.document, pricing: pricing?.document, vatId,
+      // The page's own pricing variables: the shape to fill in, see pricingVariables.
+      pricingShape: pricing?.variables ? JSON.parse(JSON.stringify(pricing.variables)) : null
+    };
 
     if (docs.variants && docs.pricing) window.__lojiqDocs = docs;
     else await sleep(1000);
@@ -199,6 +204,27 @@ async function readProApi(productId, parallel) {
   };
 
   const ask = (query, variables) => client.query({ query, variables, fetchPolicy: "network-only" });
+
+  /*
+    StockX moved the pricing question into input objects (found 20-12-2026:
+    every read had fallen back to the clicking read). The page's own
+    variables are the template, only the pair and its price are ours. The
+    flat shape stays for a page that still asks the old way.
+  */
+  const pricingVariables = (variants) => {
+    const shape = docs.pricingShape;
+
+    if (!shape?.shippedPricingInput) {
+      return { tradeContext: "buying", currencyCode: "EUR", buyerVatId: docs.vatId || "*01", skipStoredPricing: true, variants };
+    }
+
+    return {
+      ...shape,
+      shippedPricingInput: { ...shape.shippedPricingInput, variants },
+      ...(shape.storedPricingInput ? { storedPricingInput: { ...shape.storedPricingInput, variants } } : {}),
+      skipStoredPricing: true
+    };
+  };
 
   let variants;
 
@@ -249,10 +275,9 @@ async function readProApi(productId, parallel) {
   try {
     for (let i = 0; i < rows.length; i += parallel) {
       await Promise.all(rows.slice(i, i + parallel).map(async (row) => {
-        const r = await ask(docs.pricing, {
-          tradeContext: "buying", currencyCode: "EUR", buyerVatId: docs.vatId || "*01", skipStoredPricing: true,
-          variants: [{ amount: { currencyCode: "EUR", value: row.buyNow }, uuid: row.id, quantity: 1 }]
-        });
+        const r = await ask(docs.pricing, pricingVariables(
+          [{ amount: { currencyCode: "EUR", value: row.buyNow }, uuid: row.id, quantity: 1 }]
+        ));
 
         const total = Number(r?.data?.shippedPricing?.estimate?.total);
 
@@ -584,6 +609,20 @@ async function handleLoggedOut(s, tabId, productUrl) {
 }
 
 /*
+ * The clicking read gives the same totals, at a quarter of the pace and
+ * without the service levels, so nobody noticed it had taken over. Says so
+ * on Discord, once a day.
+ */
+async function alertSlowRead(s, reason) {
+  const { slowReadAlertAt = 0 } = await chrome.storage.local.get("slowReadAlertAt");
+
+  if (Date.now() - slowReadAlertAt < 24 * 60 * 60 * 1000) return;
+
+  await chrome.storage.local.set({ slowReadAlertAt: Date.now() });
+  await alert(s, `The fast StockX Pro read does not work (${reason}); the autopricing reader is clicking through the pages instead. Prices stay right but come in about four times slower.`);
+}
+
+/*
  * One Pro read for one product. Returns what to post, or stop: true when the
  * Pro loop has to pause (throttled, logged out, page did not open) - the
  * pause and the alert are set here.
@@ -615,6 +654,7 @@ async function readPro(item) {
     read = await apiRead(tabId);
 
     if (read.error === "not_ready" || String(read.error).startsWith("failed")) {
+      await alertSlowRead(s, read.error);
       const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, func: readProPage });
       read = result;
     }
