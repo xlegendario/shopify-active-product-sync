@@ -382,8 +382,9 @@ export async function refreshMarketPrices(skus, {
 }
 
 /*
- * The lowest ask per StockX service level, as the extension sends it since
- * v1.3.2. Kept in raw for measuring only; nothing prices on it.
+ * The lowest ask per StockX service level (extension v1.3.2) or per GOAT
+ * shipping option (v1.3.3). Kept in raw for measuring only; nothing prices
+ * on it.
  */
 function askLevels(levels) {
   const out = {};
@@ -486,7 +487,10 @@ export async function storeGoatPrices({ db, sku, slug = null, sizes = [], failed
 
     const size = sizeKey(eu);
 
-    rows.push({ sku: code, size, source: "goat", cost, raw: { us: Number(s.us), eurCents: Number(s.cents), slug }, observed_at: at });
+    rows.push({ sku: code, size, source: "goat", cost, raw: {
+      us: Number(s.us), eurCents: Number(s.cents), slug,
+      ...(s.currency ? { currency: String(s.currency).slice(0, 3) } : {}), ...askLevels(s.levels)
+    }, observed_at: at });
   }
 
   const unique = [...new Map(rows.sort((x, y) => y.cost - x.cost).map((r) => [r.size, r])).values()];

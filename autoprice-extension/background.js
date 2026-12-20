@@ -425,7 +425,20 @@ async function readGoatPage(sku, storedSlug) {
       if (o.shoeCondition !== "new_no_defects" || o.boxCondition !== "good_condition") continue;
       // "Buy New" is the ship-to-verify price; instant is the dearer one.
       const prices = (o?.shippingOptions?.shipToVerify || []).map((x) => Number(x?.amount)).filter((x) => Number.isFinite(x) && x > 0);
-      if (prices.length) sizes.push({ us: Number(o?.sizeOption?.value), cents: Math.min(...prices) });
+      if (!prices.length) continue;
+
+      // Every shipping option by GOAT's own name, so Instant can be measured. Nothing prices on it.
+      const levels = {};
+      let currency = null;
+
+      for (const [name, offers] of Object.entries(o.shippingOptions)) {
+        const asks = (Array.isArray(offers) ? offers : []).filter((x) => Number(x?.amount) > 0);
+        if (!asks.length) continue;
+        levels[name] = { ask: Math.min(...asks.map((x) => Number(x.amount))) / 100, count: asks.length };
+        currency = currency || asks[0].currency || null;
+      }
+
+      sizes.push({ us: Number(o?.sizeOption?.value), cents: Math.min(...prices), levels, currency });
     }
 
     return { slug, sizes };
@@ -441,7 +454,12 @@ async function readGoatPage(sku, storedSlug) {
       const asks = await request(`/web-api/v1/product_variants/buy_bar_data?productTemplateId=${encodeURIComponent(template.id)}&countryCode=NL`);
       const sizes = (Array.isArray(asks) ? asks : [])
         .filter((a) => a.shoeCondition === "new_no_defects" && a.boxCondition === "good_condition")
-        .map((a) => ({ us: Number(a?.sizeOption?.value), cents: Number(a?.lowestPriceCents?.amount) }))
+        .map((a) => ({
+          us: Number(a?.sizeOption?.value),
+          cents: Number(a?.lowestPriceCents?.amount),
+          levels: { instantShip: { ask: Number(a?.instantShipLowestPriceCents?.amount) / 100 || 0 } },
+          currency: a?.lowestPriceCents?.currency || null
+        }))
         .filter((a) => a.cents > 0);
 
       return { slug: template.slug || candidate, sizes };
