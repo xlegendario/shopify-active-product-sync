@@ -28,6 +28,7 @@ import { photoSources, photosForSkus, photosFor } from "./storePhotos.js";
 import { createShopifyWriter, applyPlan, productImageUrl } from "./shopifyWriter.js";
 import { wantsNormalizedPhotos, normalizedPhotoUrls, isNormalizedPhoto } from "./photoNormalize.js";
 import { withStoreSkus } from "./merchantSkus.js";
+import { sellersOnHoliday } from "./holiday.js";
 import { readStoreState, readStoreStateForSkus, readOurLocationStock, readFlagSetting, readSellsWithoutStock } from "./storeState.js";
 import { expressOptionOn } from "./delivery.js";
 import { barcodeFinderFor } from "./barcodes.js";
@@ -126,7 +127,23 @@ async function fetchConsignmentRows({ supabaseUrl, supabaseKey, slow = false, sk
     if (page.length < 1000) break;
   }
 
-  return rows;
+  /*
+    Consignors who are away today (see holiday.js).
+
+    Left out here rather than anywhere further down, so the whole push - the
+    plan, the prices, the take-offs - sees the same shelf a withdrawn pair
+    would leave behind. His rows are untouched; on the day after his holiday
+    the next run puts the sizes back exactly as he left them.
+  */
+  const away = await sellersOnHoliday();
+
+  if (away.size === 0) return rows;
+
+  return rows.filter(
+    (row) =>
+      !away.has(String(row.seller_id || "").toUpperCase()) &&
+      !away.has(String(row.seller_record_id || ""))
+  );
 }
 
 /*
