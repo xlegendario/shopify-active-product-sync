@@ -72,7 +72,16 @@ export async function sellersOnHoliday({
     `https://api.airtable.com/v0/${airtableBaseId}/${encodeURIComponent("Sellers Database")}`
   );
 
-  url.searchParams.set("filterByFormula", "OR({Holiday From} != BLANK(), {Holiday Until} != BLANK())");
+  /*
+   * Only the sellers with a date on them.
+   *
+   * NOT({field} = BLANK()) rather than {field} != BLANK(): on a date field
+   * the second one errors per record, Airtable then matches everybody, and
+   * the read walks all 943 sellers every minute instead of the three who
+   * filled something in. The answer stays right either way - the dates are
+   * worked out below - which is exactly why it would never be noticed.
+   */
+  url.searchParams.set("filterByFormula", "OR(NOT({Holiday From} = BLANK()), NOT({Holiday Until} = BLANK()))");
 
   for (const field of ["Seller ID", "Holiday From", "Holiday Until"]) {
     url.searchParams.append("fields[]", field);
