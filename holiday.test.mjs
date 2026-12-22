@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { onHolidayOn, holidayToday, awayFrom } from "./holiday.js";
+import { onHolidayOn, holidayToday, awayFrom, awayKey, awayDiff } from "./holiday.js";
 
 const eminent = {
   id: "recEminent",
@@ -39,4 +39,26 @@ test("a seller away is known by Seller ID and by record id", () => {
 
 test("nobody is away on a day outside everyone's dates", () => {
   assert.equal(awayFrom([eminent], "2026-12-22").size, 0);
+});
+test("the first look is never a change", () => {
+  assert.equal(awayDiff(null, new Set(["SE-00814"])), null);
+  assert.equal(awayDiff(undefined, new Set(["SE-00814"])), null);
+});
+
+test("the same set twice is no change, whatever its order", () => {
+  const away = new Set(["SE-00814", "SE-00930"]);
+
+  assert.equal(awayDiff(awayKey(away), away), null);
+  assert.equal(awayDiff(awayKey(away), new Set(["SE-00930", "SE-00814"])), null);
+});
+
+test("going away and coming back are told apart", () => {
+  const before = awayKey(new Set(["SE-00930"]));
+
+  assert.deepEqual(awayDiff(before, new Set(["SE-00930", "SE-00814"])), {
+    left: ["SE-00814"],
+    back: []
+  });
+
+  assert.deepEqual(awayDiff(before, new Set()), { left: [], back: ["SE-00930"] });
 });

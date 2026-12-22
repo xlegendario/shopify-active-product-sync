@@ -5,6 +5,7 @@ import cron from "node-cron";
 import { createClient } from "@supabase/supabase-js";
 
 import { runConsignmentForAll, runChosenNow, backfillPhotosForAll } from "./consignmentRun.js";
+import { holidayChanged } from "./holiday.js";
 import { normalizeSize } from "./sizes.js";
 import { autopriceMerchant } from "./autopriceRun.js";
 import { normalizeMerchantVariantSku, productSkuFor } from "./merchantSkus.js";
@@ -4778,6 +4779,43 @@ if (CRON_ENABLED) {
 
     console.log(`SCHEDULED ${name}: ${job.schedule} - ${job.what}`);
   }
+
+  /*
+   * A holiday takes effect the minute it is set, not at the next push.
+   *
+   * The push already leaves an away consignor's pairs off the shelves, but it
+   * runs every half hour, so a switch thrown just after one finished leaves
+   * his sizes in six shops until the next. A shop that sells one in that half
+   * hour hands a label to somebody who is not home.
+   *
+   * Every minute, and it costs one Airtable read of the three or four sellers
+   * who have a date on them - the same read the push does anyway.
+   */
+  let holidayKick = false;
+
+  setInterval(async () => {
+    const change = await holidayChanged().catch(() => null);
+
+    if (change) {
+      if (change.left.length) console.log(`HOLIDAY on holiday now: ${change.left.join(", ")}`);
+      if (change.back.length) console.log(`HOLIDAY back from holiday: ${change.back.join(", ")}`);
+
+      holidayKick = true;
+    }
+
+    if (!holidayKick) return;
+
+    /*
+     * Kept until a push actually starts for it: one that is already running
+     * may have read the stock before the switch, so "still running" is not
+     * the same as done.
+     */
+    const result = await runJob("consignment", "holiday change");
+
+    if (!result?.skipped) holidayKick = false;
+  }, 60 * 1000);
+
+  console.log("SCHEDULED holiday watch: every minute - pushes when a consignor goes away or comes back");
 
   console.log(
     CONSIGNMENT_APPLY

@@ -60,13 +60,12 @@ let cache = { at: 0, away: new Set() };
  * Airtable was busy is a far worse half hour than one store selling a pair
  * from somebody who is away, and the next run asks again.
  */
-export async function sellersOnHoliday({
+async function readAway({
   airtableToken = process.env.AIRTABLE_TOKEN || "",
   airtableBaseId = process.env.AIRTABLE_BASE_ID || "",
   log = console
 } = {}) {
-  if (Date.now() - cache.at < CACHE_MS) return cache.away;
-  if (!airtableToken || !airtableBaseId) return cache.away;
+  if (!airtableToken || !airtableBaseId) return null;
 
   const url = new URL(
     `https://api.airtable.com/v0/${airtableBaseId}/${encodeURIComponent("Sellers Database")}`
@@ -92,18 +91,83 @@ export async function sellersOnHoliday({
 
     if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
 
-    const away = awayFrom((await res.json()).records);
-
-    cache = { at: Date.now(), away };
-
-    return away;
+    return awayFrom((await res.json()).records);
   } catch (err) {
     log.log?.(`   could not read who is on holiday (${err.message}) - carrying on`);
 
-    return cache.away;
+    return null;
   }
+}
+
+export async function sellersOnHoliday(options = {}) {
+  if (Date.now() - cache.at < CACHE_MS) return cache.away;
+
+  const away = await readAway(options);
+
+  if (!away) return cache.away;
+
+  cache = { at: Date.now(), away };
+
+  return away;
+}
+
+// The set as one string, so two reads a minute apart compare in one go.
+export function awayKey(away) {
+  return [...away].sort().join(",");
+}
+
+/*
+ * What changed between the last look and this one.
+ *
+ * null for "nothing to do", the first look of the service's life included: a
+ * deploy would otherwise push every shelf again over a holiday that has been
+ * running for days.
+ */
+export function awayDiff(lastSeen, away) {
+  if (lastSeen === null || lastSeen === undefined) return null;
+
+  const now = awayKey(away);
+
+  if (now === lastSeen) return null;
+
+  const before = new Set(lastSeen ? lastSeen.split(",") : []);
+
+  return {
+    left: [...away].filter((id) => !before.has(id)),
+    back: [...before].filter((id) => id && !away.has(id))
+  };
+}
+
+/*
+ * Who has gone away, or come back, since the last look.
+ *
+ * The push runs every half hour, so a consignor who goes on holiday keeps his
+ * pairs on six shop shelves until it comes round again - and a shop that sells
+ * one in that half hour hands a label to somebody who is not home. The service
+ * watches the dates itself and pushes when they move, on both edges.
+ *
+ * Its own memory rather than the cache above, because the push asks
+ * sellersOnHoliday() on every run and must never swallow a change the watcher
+ * has not seen. A failed read is no change at all.
+ */
+let lastSeen = null;
+
+export async function holidayChanged(options = {}) {
+  const away = await readAway(options);
+
+  if (!away) return null;
+
+  // Keep the push in step with what the watcher just saw.
+  cache = { at: Date.now(), away };
+
+  const change = awayDiff(lastSeen, away);
+
+  lastSeen = awayKey(away);
+
+  return change;
 }
 
 export function forgetHolidayCache() {
   cache = { at: 0, away: new Set() };
+  lastSeen = null;
 }
