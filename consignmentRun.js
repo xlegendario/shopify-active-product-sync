@@ -35,6 +35,9 @@ import { barcodeFinderFor } from "./barcodes.js";
 import { showsDeals, dealChanges, writeDealChanges } from "./bfDeals.js";
 import { STORE_MARGINS, nearestEnding, priceEnding, readStoreMargins, sortEuSizes } from "./storePricing.js";
 import { marketPricesForPages, stockxTitle } from "./pagePrices.js";
+import { supabase as marketDb } from "./marketPrices.js";
+import { capNewSizes, networkOn, networkStock, withoutTheirs } from "./supplierNetwork.js";
+import { draftStore, syncDelivery } from "./deliveryLabels.js";
 
 /*
  * Our consignment stock, whole - but only what ships fast.
@@ -878,9 +881,9 @@ export function slowOnlyAdds(choices, listings, current) {
 function summarisePartner(partner) {
   if (partner.error || partner.skipped) return { error: partner.error, skipped: partner.skipped };
 
-  const { onOurLocation, wanted, rejected, createProducts, setQuantities, setPrices, clearQuantities, activate, pricesLeftAlone, choicesMarked, done, problems } = partner;
+  const { onOurLocation, wanted, rejected, createProducts, setQuantities, setPrices, clearQuantities, activate, sizesLater, pricesLeftAlone, choicesMarked, done, problems } = partner;
 
-  return { onOurLocation, wanted, rejected, createProducts, setQuantities, setPrices, clearQuantities, activate, pricesLeftAlone, choicesMarked, done, problems };
+  return { onOurLocation, wanted, rejected, createProducts, setQuantities, setPrices, clearQuantities, activate, sizesLater, pricesLeftAlone, choicesMarked, done, problems };
 }
 
 export async function runConsignmentForMerchant({
@@ -916,10 +919,26 @@ export async function runConsignmentForMerchant({
   */
   only = null,
   // For tests: the store's margins as given, instead of read from Supabase.
-  storeMargins = null
+  storeMargins = null,
+  // The supplier network's sizes as given, instead of read (tests, dry runs).
+  network = null
 }) {
   const margins = storeMargins ?? await storeMarginsFor(merchant.recordId, { supabaseUrl, supabaseKey });
   const fields = margins.length ? { ...(merchant.fields || {}), [STORE_MARGINS]: margins } : merchant.fields || {};
+
+  /*
+    With the supplier network on, its sizes join the slow supplier stock on
+    the Partner location. Not readable stops this store's run: going on
+    without them would clear every one of them from the shop.
+  */
+  const withNetwork = networkOn(fields);
+
+  if (withNetwork && !partnerPass) {
+    slowStock = [
+      ...slowStock,
+      ...(network ?? await networkStock({ db: marketDb({ supabaseUrl, supabaseKey }), merchantId: merchant.recordId }))
+    ];
+  }
 
   if (only) {
     const inScope = (row) => only.has(normalizeSku(row.sku));
@@ -1006,6 +1025,7 @@ export async function runConsignmentForMerchant({
     locationId,
     // The flag is the main pass's business: it reads our main location.
     flag: partnerPass ? null : flag,
+    labels: withNetwork && !partnerPass,
     alsoOurs: otherOurs && otherOurs !== locationId ? [otherOurs] : []
   });
 
@@ -1095,6 +1115,8 @@ export async function runConsignmentForMerchant({
     (change) => change.to > 0 && !state.ourVariantIds.has(change.variantId)
   );
 
+  const sizesLater = partnerPass && withNetwork ? capNewSizes(plan) : 0;
+
   const counts = {
     onOurLocation: state.ourRows,
     storeCatalogueRows: state.catalogueRows,
@@ -1112,6 +1134,7 @@ export async function runConsignmentForMerchant({
       return seen;
     }, {}),
     activate: plan.activate.length,
+    ...(sizesLater ? { sizesLater } : {}),
     pricesLeftAlone: pricesLeftAlone.length
   };
 
@@ -1124,7 +1147,8 @@ export async function runConsignmentForMerchant({
     ? runConsignmentForMerchant({
         merchant,
         graphql,
-        stock: withoutPairs(slowStock, listings),
+        // With the network on, a size the store holds itself never gets a slow pair beside it.
+        stock: withoutPairs(withNetwork ? withoutTheirs(slowStock, state.rows, state.theirStock) : slowStock, listings),
         ladders,
         photos,
         customPrices,
@@ -1140,9 +1164,36 @@ export async function runConsignmentForMerchant({
         supabaseKey,
         apply: wrote,
         partnerPass: true,
-        only
+        only,
+        // The same margins on both locations, also when a second read would fail.
+        storeMargins: margins
       })
     : null;
+
+  /*
+    What each size promises, the store's fast-delivery tag, and pages nobody
+    can supply to draft (deliveryLabels.js). Only after a slow pass that
+    worked: without it every network size would read as sold out.
+  */
+  const delivery = async (partner, wrote) => {
+    if (!withNetwork || partnerPass || only) return undefined;
+    if (!partner || partner.error || partner.skipped) return { skipped: "the slow pass did not finish" };
+
+    return syncDelivery({
+      graphql,
+      catalogue: state.labelRows,
+      // A size without a SKU can only hold the store's own stock.
+      theirStock: new Map(state.labelRows.map((row) => [row.variantId, row.sku ? state.theirStock.get(row.variantId) || 0 : row.otherStock])),
+      fast: listings,
+      network: partner.listed || [],
+      db: marketDb({ supabaseUrl, supabaseKey }),
+      store: draftStore({ env: { SUPABASE_URL: supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: supabaseKey }, clientId: fields["Client ID"] }),
+      apply: wrote
+    }).catch((err) => {
+      console.error("DELIVERY LABELS FAILED", { merchant: merchant.name, error: err.message });
+      return { error: err.message };
+    });
+  };
 
   /*
     The first prices of the pages we are about to make, for the sizes we
@@ -1245,6 +1296,8 @@ export async function runConsignmentForMerchant({
         open: entry.openPrices ? [...entry.openPrices].map(([size, price]) => `${size}:${price}`) : []
       })),
       partner: partner ? summarisePartner(partner) : undefined,
+      delivery: await delivery(partner, false),
+      listed: partnerPass ? listings.map(({ sku, size }) => ({ sku, size })) : undefined,
       // Only the slow pass hands its pairs back, to be remembered with the main ones.
       pricePairs: partnerPass ? pricesAfterThisRun({ listings, currentPrices, setPrices: plan.setPrices }) : undefined,
       pagesMirrored: 0,
@@ -1339,6 +1392,7 @@ export async function runConsignmentForMerchant({
       partnerPass: true,
       dryRun: false,
       ...counts,
+      listed: listings.map(({ sku, size }) => ({ sku, size })),
       pagesMirrored,
       pricePairs: ownPairs,
       choicesMarked,
@@ -1428,6 +1482,7 @@ export async function runConsignmentForMerchant({
     deals,
     choicesMarked,
     partner: partner ? summarisePartner(partner) : undefined,
+    delivery: await delivery(partner, true),
     done: report.done.length,
     problems: report.problems.slice(0, 10)
   };

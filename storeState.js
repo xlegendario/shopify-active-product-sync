@@ -105,12 +105,14 @@ export function readFlagSetting(merchantFields, fieldName = "Consignment Flag Me
   return { namespace, key, type: "boolean" };
 }
 
-const CATALOGUE = `
+// labels: with what the store's theme reads for the delivery time (deliveryLabels.js).
+const catalogueQuery = (labels) => `
   query Catalogue($cursor: String) {
     products(first: 250, after: $cursor, query: "status:active OR status:draft") {
       nodes {
         id
         status
+        ${labels ? "tags" : ""}
         variants(first: 250) {
           nodes {
             id
@@ -119,6 +121,7 @@ const CATALOGUE = `
             inventoryQuantity
             selectedOptions { name value }
             inventoryItem { id }
+            ${labels ? 'delivery: metafield(namespace: "lojiq", key: "delivery") { value }' : ""}
           }
         }
       }
@@ -230,21 +233,23 @@ export async function readOurLocationStock(graphql, locationId, flag = null) {
  * skipped entirely for a store that has no stock of its own - which is every
  * store we run this for today.
  */
-export async function readStoreCatalogue(graphql) {
+export async function readStoreCatalogue(graphql, { labels = false, withoutSku = [] } = {}) {
   const rows = [];
 
   let cursor = null;
 
   for (;;) {
-    const data = await graphql(CATALOGUE, { cursor });
+    const data = await graphql(catalogueQuery(labels), { cursor });
     const products = data?.products;
 
     for (const product of products?.nodes || []) {
       for (const variant of product.variants?.nodes || []) {
-        if (!String(variant.sku || "").trim()) continue;
+        const hasSku = Boolean(String(variant.sku || "").trim());
+        if (!hasSku && !labels) continue;
         if (isStandardVariant(variant)) continue;
 
-        rows.push({
+        // Without a SKU nothing of ours can go on it: only for the delivery labels.
+        (hasSku ? rows : withoutSku).push({
           sku: variant.sku,
           size: sizeOf(variant),
           productId: product.id,
@@ -269,7 +274,8 @@ export async function readStoreCatalogue(graphql) {
             and Shopify refused in silence - so a pair on sale never reached
             a drafted page. Seen, they are connected and stocked instead.
           */
-          productStatus: product.status || "ACTIVE"
+          productStatus: product.status || "ACTIVE",
+          ...(labels ? { productTags: product.tags || [], deliveryLabel: variant.delivery?.value ?? null } : {})
         });
       }
     }
@@ -310,11 +316,12 @@ export async function hasOtherLocations(graphql, locationId) {
  * supply the product id and the store's price for pairs we have not stocked
  * yet.
  */
-export async function readStoreState(graphql, { locationId, includeCatalogue = null, flag = null, alsoOurs = [] }) {
+export async function readStoreState(graphql, { locationId, includeCatalogue = null, flag = null, alsoOurs = [], labels = false }) {
   const wantCatalogue =
     includeCatalogue === null ? await hasOtherLocations(graphql, locationId) : includeCatalogue;
 
-  const catalogue = wantCatalogue ? await readStoreCatalogue(graphql) : [];
+  const withoutSku = [];
+  const catalogue = wantCatalogue || labels ? await readStoreCatalogue(graphql, { labels, withoutSku }) : [];
   const ours = await readOurLocationStock(graphql, locationId, flag);
 
   /*
@@ -343,6 +350,7 @@ export async function readStoreState(graphql, { locationId, includeCatalogue = n
   return {
     rows: [...catalogue, ...ours],
     readCatalogue: wantCatalogue,
+    ...(labels ? { labelRows: [...catalogue, ...withoutSku] } : {}),
 
     /*
       Which variants already have a level on our location. Anything we want

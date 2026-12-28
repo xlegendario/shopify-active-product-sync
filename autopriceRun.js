@@ -15,6 +15,7 @@ import { expressOptionOn } from "./delivery.js";
 import { writeStandardVariants } from "./standardWriter.js";
 import { createMissingPages } from "./standardPages.js";
 import { barcodeLookupFor } from "./barcodes.js";
+import { networkOn } from "./supplierNetwork.js";
 
 /*
  * Products a store may put on autopricing without the subscription
@@ -181,7 +182,8 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     the autopricing price on the Express variant, which is our consignors'
     stock and belongs to the consignment run.
   */
-  const live = own && liveSkus.size && !express
+  // The supplier network prices those sizes instead; this run then only keeps the market fresh.
+  const live = own && liveSkus.size && !express && !networkOn(merchant)
     ? await writeLivePrices({
         db, graphql, merchantId, liveSkus, rows, apply, log,
         ownLocationId: String(merchant["Shopify Own Stock Location ID"] || "").trim(),

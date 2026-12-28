@@ -244,6 +244,8 @@ export function cheapestPerPair(inventoryRows, { excludeSellerRecordId } = {}) {
         productName: text(row.product_name),
         brand: text(row.brand),
         quantity: num(row.quantity),
+        // The supplier network's price to the store, our margin in it already.
+        fixedStorePrice: num(row.fixed_store_price),
         inventoryId: text(row.id),
 
         /*
@@ -308,12 +310,14 @@ export function buildDesiredListings({
   const rejected = [];
 
   for (const pair of pairs) {
-    const cost = storeCost({
-      ask: pair.ask,
-      vatType: pair.vatType,
-      merchantFields,
-      inventoryType
-    });
+    const cost = pair.fixedStorePrice > 0
+      ? { net: pair.fixedStorePrice, gross: pair.fixedStorePrice }
+      : storeCost({
+          ask: pair.ask,
+          vatType: pair.vatType,
+          merchantFields,
+          inventoryType
+        });
 
     if (cost === null) {
       /*

@@ -17,6 +17,8 @@
  *               - to Supabase Storage (bucket "backups"); nothing changes
  *   clear       the virtual stock off one location (to 0) and every variant
  *               on "continue selling", so nothing becomes unorderable
+ *   sellout     every variant off "continue selling": what is not in stock
+ *               anywhere is sold out (the switch to the supplier network)
  *   lightning   the ⚡ out of the size names
  *   tag         the fast-delivery tag on products with a pair in stock
  *   restore     prices, policies and quantities back from a backup
@@ -227,6 +229,31 @@ export async function clearVirtualStock({ graphql, location, apply = false, log 
 }
 
 /*
+ * Every variant off "continue selling", so only real stock sells. Which
+ * quantities are still there without a SKU is reported, not touched: those
+ * may be the store's own.
+ */
+export async function stopSellingWithoutStock({ graphql, apply = false, log = console }) {
+  const variants = await readVariants({ graphql, log });
+  const toDeny = variants.filter((v) => v.policy !== "DENY");
+  const report = {
+    variants: variants.length,
+    toDeny: toDeny.length,
+    untracked: variants.filter((v) => !v.tracked).length,
+    withoutSkuInStock: variants.filter((v) => !String(v.sku || "").trim() && Object.values(v.levels || {}).some((q) => q > 0)).length
+  };
+
+  if (!apply) return { dryRun: true, ...report };
+
+  const written = await setVariants({
+    graphql,
+    byProduct: new Map([...groupBy(toDeny, (v) => v.product)].map(([p, vs]) => [p, vs.map((v) => ({ id: gid("ProductVariant", v.id), inventoryPolicy: "DENY" }))]))
+  });
+
+  return { ...report, policyWritten: written.written, problems: written.problems.slice(0, 20) };
+}
+
+/*
  * The ⚡ out of option values. A value that would end up the same as another
  * value of the product (a "42 ⚡" next to a "42") is left as it is and listed.
  */
@@ -366,9 +393,10 @@ export async function runOwnStockStep({ step, graphql, env, clientId, location =
       return { variants: variants.length, saved: await saveBackup({ env, clientId, variants }) };
     }
     case "clear": return clearVirtualStock({ graphql, location, apply, log });
+    case "sellout": return stopSellingWithoutStock({ graphql, apply, log });
     case "lightning": return removeLightning({ graphql, apply, log });
     case "tag": return syncFastTag({ graphql, apply });
     case "restore": return restoreBackup({ graphql, env, clientId, name, location, apply });
-    default: throw new Error("step is locations, backup, clear, lightning, tag or restore");
+    default: throw new Error("step is locations, backup, clear, sellout, lightning, tag or restore");
   }
 }

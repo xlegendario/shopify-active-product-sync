@@ -10,6 +10,8 @@ import { normalizeSize } from "./sizes.js";
 import { autopriceMerchant } from "./autopriceRun.js";
 import { normalizeMerchantVariantSku, productSkuFor } from "./merchantSkus.js";
 import { runOwnStockStep, syncFastTag } from "./ownStockSwitch.js";
+import { networkOn, priceNetwork } from "./supplierNetwork.js";
+import { draftStore } from "./deliveryLabels.js";
 import { startBands } from "./autoprice.js";
 import { previewMerchant } from "./autopricePreview.js";
 import { storeProPrices, storeGoatPrices, supabase as marketDb, refreshMarketPrices, readDewuFee } from "./marketPrices.js";
@@ -4407,6 +4409,43 @@ const JOBS = {
       autopriceAll({ onlyClientId: client || "", skus: skus || "", apply: String(apply ?? "true") !== "false" })
   },
 
+  supplierNetwork: {
+    /*
+      What the stores with Supplier Network? on can sell in 2-6 working days
+      and what they pay for it (supplierNetwork.js). Prices only; the
+      consignment run puts them in the shop. With apply=false any store can
+      be tried, the switch on or off.
+    */
+    schedule: process.env.CRON_SUPPLIER_NETWORK || "5 1-23/3 * * *",
+    what: "the supplier network's sizes and prices",
+    run: async ({ client, skus, apply } = {}) => {
+      const write = String(apply ?? "true") !== "false";
+      const stores = (await fetchActiveMerchants()).filter((m) =>
+        (!client || m.fields["Client ID"] === client) && (networkOn(m.fields) || (client && !write)));
+      const results = [];
+
+      for (const m of stores) {
+        try {
+          const drafted = await draftStore({ env: process.env, clientId: m.fields["Client ID"] }).load();
+          const { rows, ...report } = await priceNetwork({
+            db: autopriceDb(),
+            merchantId: m.recordId,
+            onlySkus: onlySkusGiven(skus) ? String(skus).split(",").filter((s) => s.trim()) : null,
+            // Pages this put on draft are priced as well, or they could never come back.
+            extraSkus: Object.values(drafted.drafted || {}).map((p) => p.sku),
+            apply: write
+          });
+          results.push({ store: m.name, ...report });
+        } catch (error) {
+          console.error("SUPPLIER NETWORK FAILED", { store: m.name, error: error.message });
+          results.push({ store: m.name, error: error.message });
+        }
+      }
+
+      return results;
+    }
+  },
+
   fastTags: {
     /*
       The fast-delivery tag ("Snelle levering") for stores with their own
@@ -4419,7 +4458,9 @@ const JOBS = {
     what: "the fast-delivery tag for stores with an own stock location",
     run: async ({ client } = {}) => {
       const stores = (await fetchActiveMerchants()).filter((m) =>
-        String(m.fields["Shopify Own Stock Location ID"] || "").trim() && (!client || m.fields["Client ID"] === client));
+        String(m.fields["Shopify Own Stock Location ID"] || "").trim() && (!client || m.fields["Client ID"] === client) &&
+        // With the supplier network on, the consignment run keeps the tag, on the store's own pairs only.
+        !networkOn(m.fields));
       const results = [];
 
       for (const m of stores) {
