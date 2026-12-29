@@ -93,3 +93,24 @@ test("a dry run writes nothing; a page Shopify refuses to draft is not remembere
   assert.deepEqual(wet.problems, ["no"]);
   assert.deepEqual(saved.at(-1).drafted, {});
 });
+
+test("draftSoldOut: only active pages with nothing to sell, and remembered", async () => {
+  const { draftSoldOut } = await import("./deliveryLabels.js");
+  const pages = [
+    { id: "1", sku: "A", status: "ACTIVE", sellable: true }, { id: "2", sku: "B", status: "ACTIVE", sellable: false },
+    { id: "3", sku: "C", status: "DRAFT", sellable: false }, { id: "4", sku: "D", status: "ACTIVE", sellable: false }
+  ];
+  let saved = { since: { 2: "x" }, drafted: { 9: { sku: "Z", at: "y" } } };
+  const store = { load: async () => structuredClone(saved), save: async (m) => { saved = structuredClone(m); } };
+  const sent = [];
+  const graphql = async (q, v) => { sent.push(v.product); return { productUpdate: { userErrors: v.product.id.endsWith("/4") ? [{ message: "no" }] : [] } }; };
+
+  assert.equal((await draftSoldOut({ graphql, pages, store })).toDraft, 2);
+  assert.equal(sent.length, 0);
+
+  const result = await draftSoldOut({ graphql, pages, store, apply: true });
+  assert.deepEqual([result.drafted, result.problems.length], [1, 1]);
+  assert.deepEqual(sent[0], { id: "gid://shopify/Product/2", status: "DRAFT" });
+  assert.ok(saved.drafted[2] && saved.drafted[9] && !saved.drafted[3] && !saved.since[2]);
+  await assert.rejects(draftSoldOut({ graphql, pages: pages.slice(1), store, apply: true }));
+});

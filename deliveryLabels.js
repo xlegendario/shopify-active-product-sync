@@ -173,10 +173,62 @@ const TAG = `mutation tag($id: ID!, $tags: [String!]!) { tagsAdd(id: $id, tags: 
 const UNTAG = `mutation untag($id: ID!, $tags: [String!]!) { tagsRemove(id: $id, tags: $tags) { userErrors { message } } }`;
 const STATUS = `mutation status($product: ProductUpdateInput!) { productUpdate(product: $product) { product { id status } userErrors { message } } }`;
 
-export async function syncDelivery({ graphql, catalogue, theirStock, fast, network, db, store, apply = false, days = DRAFT_AFTER_DAYS, maxShare = MAX_DRAFT_SHARE, now = new Date() }) {
+/*
+ * Every page with nothing to sell to draft at once, for a store that just went
+ * to stock only (SNEAKEREGEER, 29-12-2026: 2,331 pages, far past the limit a
+ * normal round keeps to). They are written down like the ones a round drafts,
+ * so each comes back by itself once a size can be sold again.
+ *
+ * pages: [{ id, sku, status, sellable }]. Run it between consignment rounds:
+ * a round that reads the shop halfway forgets the pages not on draft yet.
+ * That is why the list is written again at the end.
+ */
+export async function draftSoldOut({ graphql, pages, store, apply = false, now = new Date() }) {
+  const active = pages.filter((p) => p.status === "ACTIVE");
+  const due = active.filter((p) => !p.sellable);
+  const report = { active: active.length, sellable: active.length - due.length, toDraft: due.length, sample: due.slice(0, 5).map((p) => p.sku || digits(p.id)) };
+
+  // Nothing at all to sell is a read that went wrong, not a shop.
+  if (due.length === active.length) throw new Error("no page has anything to sell, nothing drafted");
+  if (!apply) return { dryRun: true, ...report };
+
+  const add = async (list) => {
+    const memory = await store.load();
+    memory.since = memory.since || {};
+    memory.drafted = memory.drafted || {};
+    for (const p of list) {
+      memory.drafted[digits(p.id)] = { sku: p.sku, at: now.toISOString() };
+      delete memory.since[digits(p.id)];
+    }
+    await store.save(memory);
+  };
+  const problems = [];
+  const done = [];
+
+  await add(due);
+
+  for (const p of due) {
+    try {
+      const data = await graphql(STATUS, { product: { id: productGid(p.id), status: "DRAFT" } });
+      const errors = data?.productUpdate ? data.productUpdate.userErrors || [] : [{ message: "productUpdate: no answer" }];
+      if (errors.length) problems.push(`${p.sku || digits(p.id)}: ${errors.map((e) => e.message).join("; ")}`);
+      else done.push(p);
+    } catch (error) {
+      problems.push(`${p.sku || digits(p.id)}: ${error.message}`);
+    }
+  }
+
+  // One that failed is still active; the next round drops it from the list.
+  await add(done);
+
+  return { ...report, drafted: done.length, problems: problems.slice(0, 20) };
+}
+
+export async function syncDelivery({ graphql, stockOnly = false, catalogue, theirStock, fast, network, db, store, apply = false, days = DRAFT_AFTER_DAYS, maxShare = MAX_DRAFT_SHARE, now = new Date() }) {
   const labels = planLabels({ catalogue, theirStock, fast, network });
   const soldOut = [...new Set(labels.products.filter((p) => p.status === "ACTIVE" && !p.sellable && p.sku).map((p) => p.sku))];
-  const gone = await readGone({ db, skus: soldOut, now });
+  // With the network off it does not matter what StockX has: nothing of it is sold here.
+  const gone = stockOnly ? new Set(soldOut) : await readGone({ db, skus: soldOut, now });
   const plan = planDrafts({ products: labels.products, gone, memory: await store.load(), now, days, maxShare });
 
   const report = {

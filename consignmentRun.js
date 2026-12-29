@@ -1185,6 +1185,7 @@ export async function runConsignmentForMerchant({
 
     return syncDelivery({
       graphql,
+      stockOnly: !withNetwork,
       catalogue: state.labelRows,
       // A size without a SKU can only hold the store's own stock.
       theirStock: new Map(state.labelRows.map((row) => [row.variantId, row.sku ? state.theirStock.get(row.variantId) || 0 : row.otherStock])),

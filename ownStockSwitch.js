@@ -59,8 +59,8 @@ export async function readVariants({ graphql, log = console }) {
         productVariants(first: 100, after: $after) {
           pageInfo { hasNextPage endCursor }
           nodes {
-            id title price inventoryPolicy sku
-            product { id }
+            id title price inventoryPolicy sku availableForSale
+            product { id status }
             inventoryItem { id tracked inventoryLevels(first: 10) { nodes { location { id } quantities(names: ["available"]) { quantity } } } }
           }
         }
@@ -71,6 +71,8 @@ export async function readVariants({ graphql, log = console }) {
       variants.push({
         id: legacy(v.id),
         product: legacy(v.product?.id),
+        productStatus: v.product?.status,
+        sellable: v.availableForSale === true,
         title: v.title,
         sku: v.sku,
         price: v.price,
@@ -397,9 +399,17 @@ export async function runOwnStockStep({ step, graphql, env, clientId, location =
     }
     case "clear": return clearVirtualStock({ graphql, location, apply, log });
     case "sellout": return stopSellingWithoutStock({ graphql, apply, log });
+    case "draft": {
+      const pages = [...groupBy(await readVariants({ graphql, log }), (v) => v.product)].map(([id, vs]) => ({
+        id, status: vs[0].productStatus, sku: vs.find((v) => v.sku)?.sku || "", sellable: vs.some((v) => v.sellable)
+      }));
+      // Loaded here: deliveryLabels.js uses this file as well.
+      const { draftSoldOut, draftStore } = await import("./deliveryLabels.js");
+      return draftSoldOut({ graphql, pages, store: draftStore({ env, clientId }), apply });
+    }
     case "lightning": return removeLightning({ graphql, apply, log });
     case "tag": return syncFastTag({ graphql, apply });
     case "restore": return restoreBackup({ graphql, env, clientId, name, location, apply });
-    default: throw new Error("step is locations, backup, clear, sellout, lightning, tag or restore");
+    default: throw new Error("step is locations, backup, clear, sellout, draft, lightning, tag or restore");
   }
 }
