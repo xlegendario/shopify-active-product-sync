@@ -293,12 +293,14 @@ export function inList(skus) {
 /*
  * Refreshes whatever is due for each SKU and writes it to market_prices.
  *
- * every: how many hours between reads, per platform. A platform that fails
+ * every: how many hours between reads, per platform. proSkipHours: how long
+ * Pro's last prices keep the API read away (longer on a slower plan). A platform that fails
  * for one SKU is logged and skipped; the rest carry on.
  */
 export async function refreshMarketPrices(skus, {
   db, retailedKey, dewuFee, skipDewu = false,
   every = { stockx_api: 6, dewu: 24, goat: 24 },
+  proSkipHours = API_SKIP_WHILE_PRO_HOURS,
   log = console
 } = {}) {
   const client = createStockxClient();
@@ -318,6 +320,8 @@ export async function refreshMarketPrices(skus, {
 
   for (const sku of wanted) {
     const product = known.get(sku) || { sku };
+    const before = JSON.stringify(product);
+    const errorsBefore = stats.errors;
     const prices = [];
     const note = (source, rows) => {
       /*
@@ -355,7 +359,7 @@ export async function refreshMarketPrices(skus, {
         leaves it in place before Pro's own 36 hours run out.
       */
       const proFresh =
-        product.pro_priced_at && now - new Date(product.pro_priced_at).getTime() < API_SKIP_WHILE_PRO_HOURS * HOURS;
+        product.pro_priced_at && now - new Date(product.pro_priced_at).getTime() < proSkipHours * HOURS;
 
       if (product.stockx_product_id && !proFresh && due(product.api_checked_at, every.stockx_api)) {
         note("stockx_api", await readStockxApi(client, product));
@@ -376,8 +380,12 @@ export async function refreshMarketPrices(skus, {
       log.log(`AUTOPRICE market read failed for ${sku}: ${error.message}`);
     }
 
+    // Nothing was due: on a big catalogue that is most of them, every round.
+    if (known.has(sku) && !prices.length && stats.errors === errorsBefore && JSON.stringify(product) === before) continue;
+
     // Pro times are the extension's to write; never put back an old one.
-    const { pro_checked_at, pro_priced_at, ...row } = product;
+    // How often it is read belongs to autopricePlan.js.
+    const { pro_checked_at, pro_priced_at, read_every_hours, ...row } = product;
     try {
       await db.upsert("market_products", [row], "sku");
       if (prices.length) await db.upsert("market_prices", prices, "sku,size,source");

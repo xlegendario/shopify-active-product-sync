@@ -13,6 +13,7 @@ import { runOwnStockStep, syncFastTag } from "./ownStockSwitch.js";
 import { networkOn, priceNetwork, stockOnly } from "./supplierNetwork.js";
 import { draftStore } from "./deliveryLabels.js";
 import { startBands } from "./autoprice.js";
+import { nextToRead, syncReadIntervals } from "./autopricePlan.js";
 import { previewMerchant } from "./autopricePreview.js";
 import { storeProPrices, storeGoatPrices, supabase as marketDb, refreshMarketPrices, readDewuFee } from "./marketPrices.js";
 import { describeStore, createDescriptionWriter } from "./productDescriptions.js";
@@ -3930,6 +3931,10 @@ async function autopriceAll({ onlyClientId = "", skus = "", apply = true } = {})
   */
   const ticked = active.filter((m) => Boolean(m.fields["Autopricing?"]));
 
+  // Which products are read less often, from the plans the stores are on.
+  await syncReadIntervals({ db: autopriceDb(), merchants: active, networkOn })
+    .catch((error) => console.error("AUTOPRICE could not set how often products are read:", error.message));
+
   if (ticked.length) {
     const rows = ticked
       .map((m) => ({ merchant_record_id: m.recordId, margin_bands: startBands(m.fields) }))
@@ -4042,7 +4047,8 @@ function batchSize(req) {
 /*
  * The extension asks which products to read next on StockX Pro.
  *
- * Longest-unread first, over every style in market_products. Without ?n= it
+ * Most overdue first, against how often its plan needs it (nextToRead).
+ * Without ?n= it
  * answers one product in the old shape, for extensions before v1.3. With
  * ?n= it hands out a batch: the extension reads them one by one, posts as
  * it goes and asks again only when every post of the batch has landed, so
@@ -4055,13 +4061,10 @@ app.get("/autoprice/pro-next", async (req, res) => {
     const db = autopriceDb();
     const n = batchSize(req);
     const minHours = Number(process.env.AUTOPRICE_PRO_EVERY_HOURS || 20);
-    const cutoff = new Date(Date.now() - minHours * 3600000).toISOString();
-    const rows = await db.select(
-      "market_products",
-      "select=sku,stockx_product_id,goat_slug,pro_checked_at&stockx_product_id=not.is.null" +
-        "&or=(pro_checked_at.is.null,pro_checked_at.lt.%22" + encodeURIComponent(cutoff) + "%22)" +
-        "&order=pro_checked_at.asc.nullsfirst&limit=" + (n || 1)
-    );
+    const rows = await nextToRead({
+      db, column: "pro_checked_at", select: "sku,stockx_product_id,goat_slug",
+      filter: "stockx_product_id=not.is.null", dailyHours: minHours, n: n || 1
+    });
 
     const pauseMs = pauseFromEnv("AUTOPRICE_PRO_PAUSE_MS");
 
@@ -4093,13 +4096,10 @@ app.get("/autoprice/goat-next", async (req, res) => {
     const db = autopriceDb();
     const n = batchSize(req) || 1;
     const minHours = Number(process.env.AUTOPRICE_GOAT_EVERY_HOURS || process.env.AUTOPRICE_PRO_EVERY_HOURS || 20);
-    const cutoff = new Date(Date.now() - minHours * 3600000).toISOString();
-    const rows = await db.select(
-      "market_products",
-      "select=sku,goat_slug,goat_checked_at&stockx_sizes=not.is.null" +
-        "&or=(goat_checked_at.is.null,goat_checked_at.lt.%22" + encodeURIComponent(cutoff) + "%22)" +
-        "&order=goat_checked_at.asc.nullsfirst&limit=" + n
-    );
+    const rows = await nextToRead({
+      db, column: "goat_checked_at", select: "sku,goat_slug",
+      filter: "stockx_sizes=not.is.null", dailyHours: minHours, n
+    });
 
     res.json(rows.length
       ? { items: rows.map((r) => ({ sku: r.sku, goatSlug: r.goat_slug || null })), pauseMs: pauseFromEnv("AUTOPRICE_GOAT_PAUSE_MS") }

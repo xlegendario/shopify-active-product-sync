@@ -21,6 +21,7 @@
  * style code, once, and from then on Pro prices it. Until then it shows as "not priced yet".
  */
 import { allowedSources, outlierKeys, priceSize, readOwnBands } from "./autoprice.js";
+import { PLAN_HOURS, planSettings } from "./autopricePlan.js";
 import { refreshMarketPrices } from "./marketPrices.js";
 
 // How many unknown style codes one run looks up per store.
@@ -43,14 +44,16 @@ export function freeAutopricing(fields = {}) {
 export function previewRows({ merchantId, skus, observations, merchantFields, ownBands, now = new Date() }) {
   const wanted = new Set(skus);
   const rows = [];
-  const outliers = outlierKeys(observations, { now, sources: allowedSources(merchantFields) });
+  // Nothing here is sold on, so a cost from a product that is read weekly will do.
+  const settings = planSettings(PLAN_HOURS.weekly);
+  const outliers = outlierKeys(observations, { now, settings, sources: allowedSources(merchantFields) });
 
   for (const [key, seen] of observations) {
     const [sku, size] = key.split("|");
     if (!wanted.has(sku)) continue;
 
     // No previous price: nothing is in the shop from us, so no slow steps either.
-    const d = priceSize({ observations: seen, previous: null, merchantFields, ownBands, outlier: outliers.has(key), now });
+    const d = priceSize({ observations: seen, previous: null, merchantFields, ownBands, outlier: outliers.has(key), now, settings });
 
     rows.push({
       merchant_record_id: merchantId, sku, size, status: d.status, source: d.source, cost: d.cost, basis: d.basis,

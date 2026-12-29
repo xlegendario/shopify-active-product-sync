@@ -8,6 +8,7 @@
  * (standardWriter.js); for any other store nothing goes to Shopify.
  */
 import { allowedSources, outlierKeys, priceSize, readOwnBands } from "./autoprice.js";
+import { planHours, planSettings, updateDue } from "./autopricePlan.js";
 import { writeLivePrices } from "./livePriceWriter.js";
 import { closedSizesStore } from "./closedSizes.js";
 import { refreshMarketPrices, readDewuFee, supabase } from "./marketPrices.js";
@@ -44,7 +45,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     (Firm Range, Price Sync?).
   */
   const subscribed = Boolean(merchant["Autopricing?"]);
-  const [settingsRow] = await db.select("autoprice_settings", "select=margin_bands,lojiq_stock&" + forStore)
+  const [settingsRow] = await db.select("autoprice_settings", "select=margin_bands,lojiq_stock,updated_at&" + forStore)
     .catch(() => db.select("autoprice_settings", "select=margin_bands&" + forStore))
     .catch(() => []);
   const ownBands = readOwnBands(settingsRow?.margin_bands);
@@ -54,6 +55,10 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
   // Without the subscription only the first FREE_AUTOPRICING products count; the portal refuses more.
   const liveSkus = new Set(subscribed ? allLive : allLive.slice(0, FREE_AUTOPRICING));
   const own = ownBands.length > 0 && (subscribed || settingsRow?.lojiq_stock === true || liveSkus.size > 0);
+
+  // The plan's hours between updates; null is every round (Pro, and every store without the subscription).
+  const hours = own && subscribed ? planHours(merchant) : null;
+  const settings = planSettings(hours);
 
   let skus = onlySkus;
 
@@ -107,15 +112,22 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     /*
       A whole catalogue is thousands of style codes. The StockX API is only
       the stand-in for Pro there, so it is read once a day instead of every
-      six hours - Pro keeps them fresh.
+      six hours - Pro keeps them fresh. On a slower plan every platform
+      waits as long as the plan does.
     */
-    const every = own && subscribed ? { stockx_api: 24, dewu: 24, goat: 24 } : undefined;
+    const pace = hours || 24;
+    const every = own && subscribed ? { stockx_api: pace, dewu: pace, goat: pace } : undefined;
+    const proSkip = hours ? { proSkipHours: settings.maxAgeHours.stockx_pro } : {};
 
-    market = await refreshMarketPrices(skus, { db, retailedKey, dewuFee, skipDewu, log, ...(every ? { every } : {}) });
+    market = await refreshMarketPrices(skus, { db, retailedKey, dewuFee, skipDewu, log, ...(every ? { every } : {}), ...proSkip });
   }
 
   const observations = new Map();
   const previous = new Map();
+  // Per style code, only kept on a slower plan: when it was priced, and its newest market price.
+  const lastUpdate = new Map();
+  const lastRead = new Map();
+  const later = (map, sku, at) => { if (at && (!map.has(sku) || new Date(at) > new Date(map.get(sku)))) map.set(sku, at); };
 
   for (let i = 0; i < skus.length; i += 100) {
     const list = "(" + skus.slice(i, i + 100).map((s) => `"${s}"`).join(",") + ")";
@@ -131,23 +143,42 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
       const key = r.sku + "|" + r.size;
       if (!observations.has(key)) observations.set(key, {});
       observations.get(key)[r.source] = { cost: Number(r.cost), observedAt: r.observed_at };
+      later(lastRead, r.sku, r.observed_at);
     }
 
     for (const r of await db.select(
       "autoprice_listings",
-      "select=sku,size,status,price,priced_at&order=sku,size&merchant_record_id=eq." + encodeURIComponent(merchantId) + "&sku=in." + list
+      "select=sku,size,status,source,cost,target_price,price,reason,priced_at,updated_at&order=sku,size&merchant_record_id=eq." + encodeURIComponent(merchantId) + "&sku=in." + list
     )) {
-      previous.set(r.sku + "|" + r.size, { status: r.status, price: Number(r.price) || null, pricedAt: r.priced_at });
+      previous.set(r.sku + "|" + r.size, { status: r.status, price: Number(r.price) || null, pricedAt: r.priced_at, row: r });
+      later(lastUpdate, r.sku, r.updated_at);
     }
   }
 
   const now = new Date();
   const rows = [];
+  const kept = [];
   const tally = { open: 0, closed: 0, bySource: {} };
-  const outliers = outlierKeys(observations, { now, sources: allowedSources(merchant) });
+  const outliers = outlierKeys(observations, { now, settings, sources: allowedSources(merchant) });
+
+  // Between updates a live product keeps the prices it has.
+  const waiting = new Set(hours ? skus.filter((sku) => liveSkus.has(sku) && !updateDue({
+    hours, lastUpdate: lastUpdate.get(sku), lastRead: lastRead.get(sku), marginsChanged: settingsRow?.updated_at, now
+  })) : []);
 
   for (const key of new Set([...observations.keys(), ...previous.keys()])) {
     const [sku, size] = key.split("|");
+
+    if (waiting.has(sku)) {
+      const row = previous.get(key)?.row;
+      if (!row) continue;
+
+      tally[row.status] += 1;
+      if (row.source) tally.bySource[row.source] = (tally.bySource[row.source] || 0) + 1;
+      kept.push({ ...row, merchant_record_id: merchantId, price: Number(row.price) || null });
+      continue;
+    }
+
     /*
       In test mode nothing is in the shop yet, so there is no shown price to
       come down slowly from: the store sees the price its margins give, and
@@ -156,7 +187,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
     const inTest = own && subscribed && !liveSkus.has(sku);
     const d = priceSize({
       observations: observations.get(key) || {}, previous: inTest ? null : previous.get(key) || null,
-      merchantFields: merchant, ownBands: own ? ownBands : null, outlier: outliers.has(key), now
+      merchantFields: merchant, ownBands: own ? ownBands : null, outlier: outliers.has(key), now, settings
     });
 
     tally[d.status] += 1;
@@ -172,6 +203,8 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
   }
 
   await db.upsert("autoprice_listings", rows, "merchant_record_id,sku,size");
+  // Not saved again, their updated_at is the last real update; Shopify still gets them.
+  rows.push(...kept);
 
   const express = Boolean(graphql && expressOptionOn(merchant));
 
@@ -270,6 +303,7 @@ export async function autopriceMerchant({ merchant, env = process.env, refresh =
 
   const summary = {
     merchant: merchant["Client ID"], skus: skus.length, sizes: rows.length, ...tally, market, shopify,
+    ...(hours ? { plan: merchant["Autopricing Plan"], waiting: waiting.size } : {}),
     ...(own ? { ownMargins: ownBands.length, live } : {})
   };
   log.log("AUTOPRICE " + JSON.stringify(summary));
