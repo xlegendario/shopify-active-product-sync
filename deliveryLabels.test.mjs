@@ -114,3 +114,12 @@ test("draftSoldOut: only active pages with nothing to sell, and remembered", asy
   assert.ok(saved.drafted[2] && saved.drafted[9] && !saved.drafted[3] && !saved.since[2]);
   await assert.rejects(draftSoldOut({ graphql, pages: pages.slice(1), store, apply: true }));
 });
+
+test("a page written down for draft just now stays on the list while still active", async () => {
+  const { planDrafts } = await import("./deliveryLabels.js");
+  const now = new Date("2026-12-29T21:00:00Z");
+  const products = [1, 2].map((id) => ({ id: String(id), sku: "S" + id, status: "ACTIVE", sellable: false }));
+  const memory = { since: {}, drafted: { 1: { sku: "S1", at: "2026-12-29T20:50:00Z" }, 2: { sku: "S2", at: "2026-12-29T12:00:00Z" } } };
+
+  assert.deepEqual(Object.keys(planDrafts({ products, gone: new Set(), memory, now }).memory.drafted), ["1"]);
+});

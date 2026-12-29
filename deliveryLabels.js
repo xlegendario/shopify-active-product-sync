@@ -28,6 +28,7 @@ export const DRAFT_AFTER_DAYS = 3;
 export const MAX_DRAFT_SHARE = 0.05;
 
 const DAY = 86400000;
+const HOUR = 3600000;
 const pairKey = (sku, size) => normalizeSku(sku) + "|" + sizeKey(size);
 const digits = (id) => String(id || "").replace(/^gid:\/\/shopify\/\w+\//, "");
 const productGid = (id) => `gid://shopify/Product/${digits(id)}`;
@@ -89,8 +90,10 @@ export function planDrafts({ products, gone, memory = {}, now = new Date(), days
   const restore = [];
   const unsure = [];
 
-  for (const [id] of Object.entries(drafted)) {
+  for (const [id, entry] of Object.entries(drafted)) {
     const product = byId.get(id);
+    // Written down just now: draftSoldOut may still be on its way to this page.
+    if (product?.status === "ACTIVE" && now - new Date(entry.at) < 2 * HOUR) continue;
     // Removed, archived, or put live by the store: its own decision now.
     if (!product || product.status !== "DRAFT") delete drafted[id];
     else if (product.sellable) restore.push(product);
@@ -177,11 +180,11 @@ const STATUS = `mutation status($product: ProductUpdateInput!) { productUpdate(p
  * Every page with nothing to sell to draft at once, for a store that just went
  * to stock only (SNEAKEREGEER, 29-12-2026: 2,331 pages, far past the limit a
  * normal round keeps to). They are written down like the ones a round drafts,
- * so each comes back by itself once a size can be sold again.
+ * so each comes back by itself once a size can be sold again. A round that
+ * reads the shop halfway leaves the pages not on draft yet on the list
+ * (planDrafts), and the list is written again at the end.
  *
- * pages: [{ id, sku, status, sellable }]. Run it between consignment rounds:
- * a round that reads the shop halfway forgets the pages not on draft yet.
- * That is why the list is written again at the end.
+ * pages: [{ id, sku, status, sellable }].
  */
 export async function draftSoldOut({ graphql, pages, store, apply = false, now = new Date() }) {
   const active = pages.filter((p) => p.status === "ACTIVE");
