@@ -270,10 +270,10 @@ export function withoutTheirs(stock, stateRows, theirStock) {
 }
 
 /*
- * Connecting a size to a location is one call per size. The first fill is
- * thousands of them, so a run takes a part and the next run the rest.
+ * Connecting a size to a location is Shopify's slowest write. The first fill
+ * is tens of thousands of them, so a run takes a part and the next the rest.
  */
-export const MAX_NEW_PER_RUN = 1500;
+export const MAX_NEW_PER_RUN = 8000;
 
 export function capNewSizes(plan, max = MAX_NEW_PER_RUN) {
   if (plan.activate.length <= max) return 0;

@@ -122,6 +122,36 @@ const ACTIVATE = `
   }
 `;
 
+/*
+ * The same two, twenty sizes to a call. The first fill of a shop is tens of
+ * thousands of sizes, and one call per size makes that most of a day.
+ */
+const CONNECT_BATCH = 20;
+
+const TRACKED = `
+  query tracked($ids: [ID!]!) {
+    nodes(ids: $ids) { ... on InventoryItem { id tracked } }
+  }
+`;
+
+function connectBatch(items, untracked, locationId) {
+  const variables = { locationId };
+  const lines = items.map((item, i) => {
+    variables[`i${i}`] = item.gid;
+
+    const track = untracked.has(item.gid)
+      ? `t${i}: inventoryItemUpdate(id: $i${i}, input: { tracked: true }) { userErrors { field message } }\n    `
+      : "";
+
+    return `${track}a${i}: inventoryActivate(inventoryItemId: $i${i}, locationId: $locationId) { userErrors { field message } }`;
+  });
+
+  return {
+    query: `mutation connect($locationId: ID!, ${items.map((_, i) => `$i${i}: ID!`).join(", ")}) {\n    ${lines.join("\n    ")}\n  }`,
+    variables
+  };
+}
+
 const TRACK = `
   mutation track($id: ID!) {
     inventoryItemUpdate(id: $id, input: { tracked: true }) {
@@ -715,25 +745,60 @@ export function createShopifyWriter({ graphql, locationId, apply = false, expres
    * were not on our location, so on a dropship store this does nothing at
    * all.
    */
+  async function activateOne(item) {
+    await run(
+      `voorraad aanzetten op onze locatie ${item.sku} ${item.size}`,
+      TRACK,
+      { id: item.gid },
+      "inventoryItemUpdate"
+    );
+
+    await run(
+      `onze locatie koppelen ${item.sku} ${item.size}`,
+      ACTIVATE,
+      { inventoryItemId: item.gid, locationId: locationGid },
+      "inventoryActivate"
+    );
+  }
+
+  /*
+   * In batches when it writes, and whatever a batch did not do goes one by
+   * one after all, so a bad size is named and costs nobody else theirs.
+   */
   async function activateAtOurLocation(items) {
-    for (const item of items) {
-      const gid = String(item.inventoryItemId).startsWith("gid://")
+    const list = items.map((item) => ({
+      ...item,
+      gid: String(item.inventoryItemId).startsWith("gid://")
         ? item.inventoryItemId
-        : `gid://shopify/InventoryItem/${item.inventoryItemId}`;
+        : `gid://shopify/InventoryItem/${item.inventoryItemId}`
+    }));
 
-      await run(
-        `voorraad aanzetten op onze locatie ${item.sku} ${item.size}`,
-        TRACK,
-        { id: gid },
-        "inventoryItemUpdate"
-      );
+    for (let at = 0; at < list.length; at += CONNECT_BATCH) {
+      const batch = list.slice(at, at + CONNECT_BATCH);
+      let left = batch;
 
-      await run(
-        `onze locatie koppelen ${item.sku} ${item.size}`,
-        ACTIVATE,
-        { inventoryItemId: gid, locationId: locationGid },
-        "inventoryActivate"
-      );
+      if (apply && batch.length > 1) {
+        try {
+          const read = await graphql(TRACKED, { ids: batch.map((item) => item.gid) });
+          const tracked = new Set((read?.nodes || []).filter((node) => node?.tracked).map((node) => node.id));
+          const untracked = new Set(batch.map((item) => item.gid).filter((gid) => !tracked.has(gid)));
+
+          const { query, variables } = connectBatch(batch, untracked, locationGid);
+          const answer = await graphql(query, variables);
+
+          const ok = (key) => Boolean(answer?.[key]) && !answer[key].userErrors?.length;
+
+          left = batch.filter((item, i) => !ok(`a${i}`) || (untracked.has(item.gid) && !ok(`t${i}`)));
+
+          for (const item of batch) {
+            if (!left.includes(item)) done.push(`onze locatie koppelen ${item.sku} ${item.size}`);
+          }
+        } catch {
+          left = batch;
+        }
+      }
+
+      for (const item of left) await activateOne(item);
     }
   }
 
