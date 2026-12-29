@@ -280,6 +280,17 @@ const HOURS = 3600000;
 const API_SKIP_WHILE_PRO_HOURS = Number(process.env.AUTOPRICE_API_SKIP_WHILE_PRO_HOURS || 30);
 
 /*
+ * Style codes for a PostgREST in.(...) filter, encoded.
+ *
+ * One code with an "&" in it (AO2568-200-F&F) ended the query string halfway
+ * and Supabase refused the read. That stopped the whole Woovin price run from
+ * 22-12-2026 on: Dewu prices went unread for five days.
+ */
+export function inList(skus) {
+  return encodeURIComponent("(" + skus.map((s) => `"${String(s).replace(/["\\]/g, "\\$&")}"`).join(",") + ")");
+}
+
+/*
  * Refreshes whatever is due for each SKU and writes it to market_prices.
  *
  * every: how many hours between reads, per platform. A platform that fails
@@ -296,7 +307,7 @@ export async function refreshMarketPrices(skus, {
 
   for (let i = 0; i < wanted.length; i += 100) {
     const chunk = wanted.slice(i, i + 100);
-    const rows = await db.select("market_products", "select=*&sku=in.(" + chunk.map((s) => `"${s}"`).join(",") + ")");
+    const rows = await db.select("market_products", "select=*&sku=in." + inList(chunk));
 
     for (const r of rows) known.set(r.sku, r);
   }
