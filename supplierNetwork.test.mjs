@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { capNewSizes, decideStyle, networkOn, networkStorePrice, outlierSizes, stockxCosts, withoutTheirs } from "./supplierNetwork.js";
+import { capNewSizes, decideStyle, levelledPrices, networkOn, networkStorePrice, outlierSizes, stockxCosts, withoutTheirs } from "./supplierNetwork.js";
 import { buildDesiredListings } from "./desiredListings.js";
 import { STORE_MARGINS } from "./storePricing.js";
 
@@ -98,4 +98,16 @@ test("the store's own pair keeps ours away; the first fill goes in parts", () =>
   const plan = { activate: ["a", "b", "c"].map(change), setQuantities: ["a", "b", "c", "d"].map(change), setPrices: ["c", "d"].map(change) };
   assert.equal(capNewSizes(plan, 2), 1);
   assert.deepEqual([plan.activate.length, plan.setQuantities.map((c) => c.variantId), plan.setPrices.map((c) => c.variantId)], [2, ["a", "b", "d"], ["d"]]);
+});
+
+test("neighbouring sizes within 15 euros ask the dearest of them, and it does not creep", () => {
+  const sizes = [["40", 199.63], ["40.5", 192.21], ["41.5", 198.57], ["42", 208.11], ["42.5", 127.55], ["44", 127.55]]
+    .map(([size, cost]) => ({ size, cost }));
+  const prices = levelledPrices(sizes);
+  assert.deepEqual([...prices.values()], [225, 225, 225, 225, 140, 140]);
+  // Never below a size's own price, never more than 15 above it.
+  for (const { size, cost } of sizes) assert.ok(prices.get(size) >= networkStorePrice(cost) && prices.get(size) <= networkStorePrice(cost) + 15);
+  // A slope is cut in groups, not pulled up to its top.
+  const slope = levelledPrices([["40", 90], ["41", 100], ["42", 110], ["43", 120]].map(([size, cost]) => ({ size, cost })));
+  assert.deepEqual([...slope.values()], [110, 110, 130, 130]);
 });

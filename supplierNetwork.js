@@ -19,6 +19,8 @@
  *   2. At least four sizes with a price, or the page has none of them.
  *   3. A size far above its neighbours is left out (outlierSizes).
  *   4. Our margin on top by what the pair costs, then up to whole fives.
+ *      Sizes next to each other within LEVEL_WITHIN euros all ask the dearest
+ *      of them (Dario, 29-12-2026), so no size leaves less than its own margin.
  *   5. One price a day. In between it only goes up, when it no longer leaves
  *      us MIN_MARGIN.
  */
@@ -37,6 +39,7 @@ const PRICE_STEP = 5;
 const OUTLIER_SHARE = 0.15;
 const OUTLIER_SHARE_END = 0.5;
 const OUTLIER_AMOUNT = 15;
+const LEVEL_WITHIN = 15;
 
 // By what the pair costs us, without VAT.
 const MARGINS = [
@@ -108,6 +111,36 @@ export function outlierSizes(sizes) {
 }
 
 /*
+ * What the store pays per size, neighbours levelled. sizes: [{ size, cost }]
+ * of the sizes that are for sale. Worked out from the costs every time, never
+ * from levelled prices: those would pull the next group in, round after round.
+ * Returns a Map of size to price.
+ */
+export function levelledPrices(sizes) {
+  const prices = new Map(sizes.map(({ size, cost }) => [size, networkStorePrice(cost)]));
+  const ladder = sizes
+    .map(({ size }) => ({ size, at: parseEuSize(size), price: prices.get(size) }))
+    .filter((entry) => entry.at !== null && entry.price !== null)
+    .sort((a, b) => a.at - b.at);
+  let group = [];
+
+  const close = () => {
+    const top = Math.max(...group.map((entry) => entry.price));
+    for (const entry of group) prices.set(entry.size, top);
+    group = [];
+  };
+
+  for (const entry of ladder) {
+    const all = [...group, entry].map((e) => e.price);
+    if (group.length && Math.max(...all) - Math.min(...all) > LEVEL_WITHIN) close();
+    group.push(entry);
+  }
+  if (group.length) close();
+
+  return prices;
+}
+
+/*
  * What one style costs per size. prices: market_prices rows of that style.
  */
 export function stockxCosts(prices, now = new Date()) {
@@ -137,6 +170,7 @@ export function stockxCosts(prices, now = new Date()) {
 export function decideStyle({ sku, prices, previous = new Map(), now = new Date() }) {
   const costs = stockxCosts(prices, now);
   const out = outlierSizes(costs);
+  const fresh = levelledPrices(costs.filter(({ size }) => !out.has(size)));
   const rows = [];
 
   // A closed size keeps its last price: an order from minutes before still needs it.
@@ -159,7 +193,7 @@ export function decideStyle({ sku, prices, previous = new Map(), now = new Date(
 
     rows.push(kept
       ? { sku, size, status: "open", reason: null, cost, store_price: Number(before.store_price), priced_at: before.priced_at }
-      : { sku, size, status: "open", reason: null, cost, store_price: networkStorePrice(cost), priced_at: now.toISOString() });
+      : { sku, size, status: "open", reason: null, cost, store_price: fresh.get(size), priced_at: now.toISOString() });
   }
 
   // Gone from StockX, or no fresh price: closed, never sold on an old number.
