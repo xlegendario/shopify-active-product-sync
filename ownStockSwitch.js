@@ -192,7 +192,8 @@ const groupBy = (list, key) => {
 };
 
 /*
- * The virtual stock off `location`, every variant on continue selling.
+ * The virtual stock off `location`; a size that sold from it goes on
+ * continue selling, so it stays orderable. Sold out sizes stay closed.
  * Read fresh from Shopify (not from the backup): a sale in between must not
  * be undone.
  */
@@ -206,7 +207,9 @@ export async function clearVirtualStock({ graphql, location, apply = false, log 
   const variants = all.filter((v) => String(v.sku || "").trim());
   const toZero = variants.filter((v) => v.tracked && (v.levels[location] || 0) !== 0)
     .map((v) => ({ item: v.item, location, quantity: 0, was: v.levels[location] }));
-  const toContinue = variants.filter((v) => v.policy !== "CONTINUE");
+  // Only what this would close: a size already sold out stays sold out, or it
+  // would sell with nothing behind it until the real stock is in.
+  const toContinue = variants.filter((v) => v.policy !== "CONTINUE" && v.tracked && (v.levels[location] || 0) > 0);
 
   const report = {
     variants: variants.length,

@@ -47,3 +47,18 @@ test("the fast tag goes on stocked products and off the rest", async () => {
     vars.query.startsWith("inventory") ? [{ id: "p1" }, { id: "p2" }] : [{ id: "p2" }, { id: "p3" }] } });
   assert.deepEqual(await syncFastTag({ graphql }), { dryRun: true, inStock: 2, tagged: 2, add: 1, remove: 1 });
 });
+
+test("clear: a size already sold out stays closed, a negative count goes to 0", async () => {
+  const size = (id, policy, quantity) => ({
+    id: `gid://shopify/ProductVariant/${id}`, product: { id: "gid://shopify/Product/9" }, sku: `DD1391-100-${id}`, inventoryPolicy: policy,
+    inventoryItem: { id: `gid://shopify/InventoryItem/${id}`, tracked: true, inventoryLevels: { nodes: [{ location: { id: "gid://shopify/Location/5" }, quantities: [{ quantity }] }] } }
+  });
+  const writes = [];
+  const graphql = async (query, vars) => {
+    if (query.includes("mutation")) { writes.push(vars); return {}; }
+    return { productVariants: { pageInfo: { hasNextPage: false }, nodes: [size(1, "DENY", 0), size(2, "CONTINUE", -1), size(3, "DENY", 2)] } };
+  };
+  await clearVirtualStock({ graphql, location: "5", apply: true, log: { log() {} } });
+  assert.deepEqual(writes[0].variants, [{ id: "gid://shopify/ProductVariant/3", inventoryPolicy: "CONTINUE" }]);
+  assert.deepEqual(writes[1].input.quantities.map((q) => [q.inventoryItemId.split("/").pop(), q.quantity]), [["2", 0], ["3", 0]]);
+});
