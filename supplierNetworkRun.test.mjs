@@ -30,7 +30,7 @@ function shop(writes) {
 const row = (size, extra = {}) => ({ id: "r" + size, sku: "AA1111-100", size, vat_type: "VAT0", selling_price_suggested: 100, quantity: 1, seller_id: "SE-1", product_name: "Shoe", brand: "Nike", ...extra });
 const net = (size) => row(size, { id: "n" + size, seller_id: "supplier-network", fixed_store_price: 110, selling_price_suggested: 110, lead_time_days: 6 });
 
-async function run(fields, writes = []) {
+async function run(fields, writes = [], slowStock = []) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url) => /storage/.test(String(url))
     ? new Response(JSON.stringify({ statusCode: "404", error: "not_found" }), { status: 400 })
@@ -41,7 +41,7 @@ async function run(fields, writes = []) {
         "Client ID": "CL-1", "Shopify Location ID": "1", "Shopify Partner Location ID": "2", "Consignment Sync?": true, "Price Sync?": true,
         "Offer Method": "Percentage", "Offer Percentage": 0.05, "Margin Cap": 20, "VAT Rate": 0.21, ...fields
       } },
-      graphql: shop(writes), stock: [row("42")], slowStock: [], ladders: new Map(), photos: new Map(),
+      graphql: shop(writes), stock: [row("42")], slowStock, ladders: new Map(), photos: new Map(),
       supabaseUrl: "https://db.test", supabaseKey: "k", apply: false, storeMargins: [{ from: 0, margin: 50 }], network: ["41", "42", "43", "44"].map(net)
     });
   } finally {
@@ -64,4 +64,16 @@ test("off: nothing of the network, no labels", async () => {
 
   assert.equal(result.delivery, undefined);
   assert.ok(!result.partner?.setQuantities);
+});
+
+test("off, for a store that sells from stock only: labels stay, no slower stock goes in", async () => {
+  const slow = [row("43", { id: "s43", lead_time_days: 5 })];
+  const only = await run({ "Shopify Own Stock Location ID": "3" }, [], slow);
+
+  assert.deepEqual([only.delivery.own, only.delivery.fast, only.delivery.network], [1, 1, 0]);
+  assert.ok(!only.partner.setQuantities);
+  // Genky: a Partner location without one of its own keeps getting the slower stock, without labels.
+  const other = await run({}, [], slow);
+  assert.equal(other.delivery, undefined);
+  assert.equal(other.partner.setQuantities, 1);
 });

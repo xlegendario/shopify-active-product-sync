@@ -59,6 +59,20 @@ export function networkOn(fields) {
   );
 }
 
+/*
+ * A store that sells from stock only (SNEAKEREGEER, 29-12-2026): its own pairs
+ * on a location of its own, ours on the two Lojiq locations, nothing that
+ * still has to be found. It has both location fields in Merchants. The
+ * supplier network can be on or off; the delivery time per size stays, and
+ * autopricing never puts a sold out size back on "continue selling".
+ */
+export function stockOnly(fields) {
+  return Boolean(
+    String(fields?.["Shopify Own Stock Location ID"] ?? "").trim() &&
+    String(fields?.["Shopify Partner Location ID"] ?? "").trim()
+  );
+}
+
 export function networkMargin(cost) {
   return [...MARGINS].reverse().find((band) => cost >= band.from)?.margin ?? MARGINS[0].margin;
 }

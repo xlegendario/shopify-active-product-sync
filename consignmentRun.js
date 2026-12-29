@@ -36,7 +36,7 @@ import { showsDeals, dealChanges, writeDealChanges } from "./bfDeals.js";
 import { STORE_MARGINS, nearestEnding, priceEnding, readStoreMargins, sortEuSizes } from "./storePricing.js";
 import { marketPricesForPages, stockxTitle } from "./pagePrices.js";
 import { supabase as marketDb } from "./marketPrices.js";
-import { capNewSizes, networkOn, networkStock, withoutTheirs } from "./supplierNetwork.js";
+import { capNewSizes, networkOn, networkStock, stockOnly, withoutTheirs } from "./supplierNetwork.js";
 import { draftStore, syncDelivery } from "./deliveryLabels.js";
 
 /*
@@ -932,6 +932,10 @@ export async function runConsignmentForMerchant({
     without them would clear every one of them from the shop.
   */
   const withNetwork = networkOn(fields);
+  const withLabels = withNetwork || stockOnly(fields);
+
+  // Fast pairs only while its network is off: no slower supplier stock either.
+  if (stockOnly(fields) && !withNetwork && !partnerPass) slowStock = [];
 
   if (withNetwork && !partnerPass) {
     slowStock = [
@@ -1025,7 +1029,7 @@ export async function runConsignmentForMerchant({
     locationId,
     // The flag is the main pass's business: it reads our main location.
     flag: partnerPass ? null : flag,
-    labels: withNetwork && !partnerPass,
+    labels: withLabels && !partnerPass,
     alsoOurs: otherOurs && otherOurs !== locationId ? [otherOurs] : []
   });
 
@@ -1176,7 +1180,7 @@ export async function runConsignmentForMerchant({
     worked: without it every network size would read as sold out.
   */
   const delivery = async (partner, wrote) => {
-    if (!withNetwork || partnerPass || only) return undefined;
+    if (!withLabels || partnerPass || only) return undefined;
     if (!partner || partner.error || partner.skipped) return { skipped: "the slow pass did not finish" };
 
     return syncDelivery({

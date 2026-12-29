@@ -10,7 +10,7 @@ import { normalizeSize } from "./sizes.js";
 import { autopriceMerchant } from "./autopriceRun.js";
 import { normalizeMerchantVariantSku, productSkuFor } from "./merchantSkus.js";
 import { runOwnStockStep, syncFastTag } from "./ownStockSwitch.js";
-import { networkOn, priceNetwork } from "./supplierNetwork.js";
+import { networkOn, priceNetwork, stockOnly } from "./supplierNetwork.js";
 import { draftStore } from "./deliveryLabels.js";
 import { startBands } from "./autoprice.js";
 import { previewMerchant } from "./autopricePreview.js";
@@ -4459,8 +4459,8 @@ const JOBS = {
     run: async ({ client } = {}) => {
       const stores = (await fetchActiveMerchants()).filter((m) =>
         String(m.fields["Shopify Own Stock Location ID"] || "").trim() && (!client || m.fields["Client ID"] === client) &&
-        // With the supplier network on, the consignment run keeps the tag, on the store's own pairs only.
-        !networkOn(m.fields));
+        // For these the consignment run keeps the tag, on the store's own pairs only.
+        !networkOn(m.fields) && !stockOnly(m.fields));
       const results = [];
 
       for (const m of stores) {
